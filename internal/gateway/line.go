@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -289,23 +290,41 @@ func CloseOnSignal(c io.Closer) {
 
 // Bridge passes frames between the virtual line and a real one. A virtual line may have several
 // uplinks, which are then bridged to each other too; they must not reach the same real line, as
-// frames would loop.
-func Bridge(bus *mock.Bus, realLine Uplink, name string) {
+// frames would loop. The channel closes when the connection to the real line closes: the bridge has
+// stopped then, and nothing reconnects it.
+func Bridge(bus *mock.Bus, realLine Uplink, name string) <-chan struct{} {
 	up := bus.AttachUplink()
+	closed := make(chan struct{})
 
 	go func() {
 		for ind := range realLine.Inbound() {
-			up.Send(&cemi.LDataReq{LData: ind.LData})
+			if err := up.Send(&cemi.LDataReq{LData: ind.LData}); err != nil && !errors.Is(err, link.ErrClosed) {
+				log.Printf("From %s: %v: %s", name, err, pretty.Frame(&ind.LData))
+			}
 		}
 
-		log.Fatalf("The connection to the real line through %s closed", name)
+		up.Close()
+		close(closed)
 	}()
 
 	go func() {
 		for ind := range up.Inbound() {
-			if err := realLine.Send(&cemi.LDataReq{LData: ind.LData}); err != nil {
+			if err := realLine.Send(&cemi.LDataReq{LData: ind.LData}); err != nil && !errors.Is(err, link.ErrClosed) {
 				log.Printf("To %s: %v: %s", name, err, pretty.Frame(&ind.LData))
 			}
 		}
+	}()
+
+	return closed
+}
+
+// BridgeOrExit bridges like Bridge and ends the process when the connection to the real line
+// closes, so that a supervisor restarts it.
+func BridgeOrExit(bus *mock.Bus, realLine Uplink, name string) {
+	closed := Bridge(bus, realLine, name)
+
+	go func() {
+		<-closed
+		log.Fatalf("The connection to the real line through %s closed", name)
 	}()
 }

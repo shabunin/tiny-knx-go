@@ -5,6 +5,8 @@ package cemi
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"math/rand"
 	"testing"
 )
@@ -59,5 +61,10 @@ func TestUnpack(t *testing.T) {
 		if num != uint(len(data)) {
 			t.Error("Unexpected length:", num, len(data), data)
 		}
+	}
+
+	var info Info
+	if _, err := info.Unpack([]byte{5, 1, 2}); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("Truncated Info: got error %v, want %v", err, io.ErrUnexpectedEOF)
 	}
 }

@@ -51,10 +51,13 @@ type Router struct {
 	lastSend  time.Time
 	busyUntil atomic.Int64 // unix nanoseconds; set by ROUTING_BUSY
 
-	inbound chan *cemi.LDataInd
-	dropped atomic.Uint32
-	lost    atomic.Uint32
-	address atomic.Uint32
+	inbound  chan *cemi.LDataInd
+	done     chan struct{}
+	once     sync.Once
+	closeErr error
+	dropped  atomic.Uint32
+	lost     atomic.Uint32
+	address  atomic.Uint32
 
 	// The packets sent in the last echoTimeout, which come back through multicast loopback.
 	sentMu sync.Mutex
@@ -135,6 +138,7 @@ func newRouter(rx, tx net.PacketConn, group net.Addr, config RouterConfig) *Rout
 		tx:      tx,
 		group:   group,
 		inbound: make(chan *cemi.LDataInd, config.InboundQueue),
+		done:    make(chan struct{}),
 	}
 
 	r.address.Store(uint32(config.Address))
@@ -184,13 +188,25 @@ func (r *Router) Send(req *cemi.LDataReq) error {
 	r.sendMu.Lock()
 	defer r.sendMu.Unlock()
 
+	select {
+	case <-r.done:
+		return link.ErrClosed
+	default:
+	}
+
 	wait := time.Until(r.lastSend.Add(r.config.Interval))
 	if busy := time.Until(time.Unix(0, r.busyUntil.Load())); busy > wait {
 		wait = busy
 	}
 
 	if wait > 0 {
-		time.Sleep(wait)
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-r.done:
+			timer.Stop()
+			return link.ErrClosed
+		}
 	}
 
 	r.lastSend = time.Now()
@@ -209,17 +225,23 @@ func (r *Router) Send(req *cemi.LDataReq) error {
 
 // Close leaves the multicast group.
 func (r *Router) Close() error {
-	if r.tx != r.rx {
-		r.tx.Close()
-	}
+	r.once.Do(func() {
+		close(r.done)
 
-	return r.rx.Close()
+		if r.tx != r.rx {
+			_ = r.tx.Close()
+		}
+
+		r.closeErr = r.rx.Close()
+	})
+
+	return r.closeErr
 }
 
 func (r *Router) read() {
 	defer close(r.inbound)
 
-	buffer := make([]byte, 512)
+	buffer := make([]byte, 1024)
 
 	for {
 		n, _, err := r.rx.ReadFrom(buffer)
@@ -228,7 +250,14 @@ func (r *Router) read() {
 				return
 			}
 
-			continue
+			timer := time.NewTimer(5 * time.Millisecond)
+			select {
+			case <-r.done:
+				timer.Stop()
+				return
+			case <-timer.C:
+				continue
+			}
 		}
 
 		if r.echo(buffer[:n], time.Now()) {
@@ -254,7 +283,8 @@ func (r *Router) read() {
 			}
 
 		case *knxnet.RoutingBusy:
-			until := time.Now().Add(time.Duration(s.WaitTime) * time.Millisecond)
+			wait := min(time.Duration(s.WaitTime)*time.Millisecond, 5*time.Second)
+			until := time.Now().Add(wait)
 			if until.UnixNano() > r.busyUntil.Load() {
 				r.busyUntil.Store(until.UnixNano())
 			}

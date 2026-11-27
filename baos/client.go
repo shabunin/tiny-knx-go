@@ -81,6 +81,10 @@ type Client struct {
 	responses   chan []byte
 	indications chan Indication
 	restarted   chan struct{}
+
+	done      chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
 }
 
 // These messages switch a Weinzierl module to ObjectServer mode: cEMI modules (kBerry) through
@@ -120,15 +124,25 @@ func NewClient(t Transport, config Config) (*Client, error) {
 		responses:   make(chan []byte, 1),
 		restarted:   make(chan struct{}, 1),
 		indications: make(chan Indication, config.Indications),
+		done:        make(chan struct{}),
 	}
 
-	go c.serve()
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.serve()
+	}()
 
 	if r, ok := t.(Resetter); ok {
-		go c.restore(r.Resets())
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.restore(r.Resets())
+		}()
 	}
 
 	if err := c.detect(); err != nil {
+		c.Close()
 		return nil, err
 	}
 
@@ -185,17 +199,48 @@ func (c *Client) detect() error {
 	return ErrNoServer
 }
 
+// Close stops the client's background goroutines without closing the underlying transport.
+func (c *Client) Close() error {
+	c.closeOnce.Do(func() {
+		close(c.done)
+	})
+	c.wg.Wait()
+
+	return nil
+}
+
 // restore switches the module back to ObjectServer mode after each restart, e.g. when ETS
 // restarts it after a download, and reports the restart as an indication. Each module ignores the
 // message of the other kind.
 func (c *Client) restore(resets <-chan struct{}) {
-	for range resets {
-		time.Sleep(restartDelay)
+	for {
+		select {
+		case _, open := <-resets:
+			if !open {
+				return
+			}
+		case <-c.done:
+			return
+		}
+
+		timer := time.NewTimer(restartDelay)
+		select {
+		case <-timer.C:
+		case <-c.done:
+			timer.Stop()
+			return
+		}
 
 		c.mu.Lock()
-		c.t.Send(cemiObjectServerMode)
-		c.t.Send(emiNormalMode)
+		err := c.t.Send(cemiObjectServerMode)
+		if err == nil {
+			err = c.t.Send(emiNormalMode)
+		}
 		c.mu.Unlock()
+
+		if err != nil {
+			continue
+		}
 
 		select {
 		case c.restarted <- struct{}{}:
@@ -242,6 +287,9 @@ func (c *Client) serve() {
 			}
 
 			continue
+
+		case <-c.done:
+			return
 		}
 
 		if len(payload) < 2 || payload[0] != MainService {
@@ -349,9 +397,21 @@ func (c *Client) exchange(req []byte, timeout time.Duration) ([]byte, error) {
 		return res, err
 	}
 
-	c.t.Send(cemiObjectServerMode)
-	c.t.Send(emiNormalMode)
-	time.Sleep(restartDelay)
+	if err := c.t.Send(cemiObjectServerMode); err != nil {
+		return nil, err
+	}
+
+	if err := c.t.Send(emiNormalMode); err != nil {
+		return nil, err
+	}
+
+	timer := time.NewTimer(restartDelay)
+	select {
+	case <-timer.C:
+	case <-c.done:
+		timer.Stop()
+		return nil, ErrClosed
+	}
 
 	return c.send(req, timeout)
 }
@@ -382,6 +442,9 @@ func (c *Client) send(req []byte, timeout time.Duration) ([]byte, error) {
 
 		case <-timer.C:
 			return nil, ErrTimeout
+
+		case <-c.done:
+			return nil, ErrClosed
 		}
 	}
 }
@@ -473,17 +536,23 @@ func (c *Client) Descriptions(start, count uint16) ([]Description, error) {
 // response: forRange takes smaller chunks if the buffer was too small, ends the range at the last
 // element of the server, and skips elements without a value.
 func (c *Client) forRange(start, count, chunk uint16, get func(start, n uint16) (Message, error), use func(*Message) error) error {
+	if chunk == 0 {
+		chunk = 1
+	}
+
 	first := start
-	end := uint32(start) + uint32(count)
+	cur := uint32(start)
+	end := min(cur+uint32(count), 0x10000)
 	limit := uint32(0) // for the next request only
 
-	for uint32(start) < end {
-		n := min(uint32(chunk), end-uint32(start))
+	for cur < end {
+		pos := uint16(cur)
+		n := min(uint32(chunk), end-cur)
 		if limit > 0 {
 			n, limit = min(n, limit), 0
 		}
 
-		m, err := get(start, uint16(n))
+		m, err := get(pos, uint16(n))
 		if err == nil {
 			err = m.Err()
 		}
@@ -493,7 +562,7 @@ func (c *Client) forRange(start, count, chunk uint16, get func(start, n uint16) 
 				return err
 			}
 
-			start += uint16(n)
+			cur += n
 			continue
 		}
 
@@ -502,26 +571,26 @@ func (c *Client) forRange(start, count, chunk uint16, get func(start, n uint16) 
 			return err
 		}
 
-		inside := m.Start > start && uint32(m.Start) < uint32(start)+n
+		inside := m.Start > pos && uint32(m.Start) < cur+n
 
 		switch {
 		case code == ErrBufferTooSmall && inside:
-			chunk = m.Start - start
+			chunk = m.Start - pos
 
 		case (code == ErrBadID || code == ErrBadParameter) && inside:
 			end = uint32(m.Start)
 
-		case (code == ErrBadID || code == ErrBadParameter) && start > first:
+		case (code == ErrBadID || code == ErrBadParameter) && pos > first:
 			return nil // no more elements
 
 		case code == ErrNoElement && inside:
-			limit = uint32(m.Start - start)
+			limit = uint32(m.Start - pos)
 
-		case code == ErrNoElement && m.Start == start && c.Version() == Version1:
-			start++ // version 1 reports one element without a value
+		case code == ErrNoElement && m.Start == pos && c.Version() == Version1:
+			cur++ // version 1 reports one element without a value
 
 		case code == ErrNoElement:
-			start += uint16(n) // version 2: none of the chunk configured
+			cur += n // version 2: none of the chunk configured
 
 		default:
 			return err

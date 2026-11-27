@@ -44,6 +44,9 @@ func (c *SecureConfig) withDefaults() *SecureConfig {
 	if d.MaxSessions <= 0 {
 		d.MaxSessions = 16
 	}
+	if d.MaxSessions > 65535 {
+		d.MaxSessions = 65535
+	}
 
 	if d.Random == nil {
 		d.Random = rand.Reader
@@ -67,7 +70,19 @@ type session struct {
 
 // sessionRequest answers a SESSION_REQUEST with a new session.
 func (s *Server) sessionRequest(now time.Time, control HPAI, r *SessionRequest) {
-	if len(s.sessions) >= s.secure.MaxSessions {
+	unauth := 0
+	var oldestUnauth *session
+	for _, sess := range s.sessions {
+		if sess.user == 0 {
+			unauth++
+			if oldestUnauth == nil || sess.lastActive.Before(oldestUnauth.lastActive) {
+				oldestUnauth = sess
+			}
+		}
+	}
+
+	maxUnauth := max(1, s.secure.MaxSessions/2)
+	if len(s.sessions) >= s.secure.MaxSessions && oldestUnauth == nil {
 		s.sendVia(nil, control, Encode(&SessionResponse{}))
 		return
 	}
@@ -92,6 +107,10 @@ func (s *Server) sessionRequest(now time.Time, control HPAI, r *SessionRequest) 
 	shared, err := private.ECDH(peer)
 	if err != nil {
 		return
+	}
+
+	if unauth >= maxUnauth || len(s.sessions) >= s.secure.MaxSessions {
+		s.closeSession(oldestUnauth, 0)
 	}
 
 	key := secure.SessionKey(shared)

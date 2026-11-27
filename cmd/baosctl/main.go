@@ -119,7 +119,9 @@ func loadConfig() {
 	configPath = filepath.Join(dir, "baosctl", "tool.json")
 
 	if data, err := os.ReadFile(configPath); err == nil {
-		json.Unmarshal(data, &config)
+		if err := json.Unmarshal(data, &config); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
 	}
 
 	if config.Watch == nil {
@@ -132,9 +134,20 @@ func saveConfig() {
 		return
 	}
 
-	os.MkdirAll(filepath.Dir(configPath), 0o755)
-	data, _ := json.MarshalIndent(config, "", "  ")
-	os.WriteFile(configPath, append(data, '\n'), 0o644)
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
+
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
+
+	if err := os.WriteFile(configPath, append(data, '\n'), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 }
 
 const prompt = "baos> "
@@ -173,7 +186,7 @@ func repl(socket string) {
 	fmt.Println("connected to", socket)
 
 	// Without a terminal, e.g. with commands from a file, lines are read as they are.
-	read := func() (string, error) { return "", io.EOF }
+	var read func() (string, error)
 
 	if terminal {
 		history := ""
@@ -331,7 +344,9 @@ func execute(line string) error {
 			if p.value == "?" {
 				err = request("get name", p.id, func(res json.RawMessage) error {
 					var name *string
-					json.Unmarshal(res, &name)
+					if err := json.Unmarshal(res, &name); err != nil {
+						return err
+					}
 
 					if name == nil {
 						out(fmt.Sprintf("%v has no name", p.id))
@@ -795,7 +810,10 @@ func printBroadcast(m sdk.Message) {
 	switch m.Method {
 	case "datapoint value":
 		var list []value
-		json.Unmarshal(m.Payload, &list)
+		if err := json.Unmarshal(m.Payload, &list); err != nil {
+			out(fmt.Sprintf("%s %s (%v)", m.Method, m.Payload, err))
+			return
+		}
 
 		for _, v := range list {
 			if color := colorOf(v); color == "hide" || color == "hidden" {
@@ -806,7 +824,9 @@ func printBroadcast(m sdk.Message) {
 		}
 
 	case "server item":
-		printItems(m.Payload)
+		if err := printItems(m.Payload); err != nil {
+			out(fmt.Sprintf("%s %s (%v)", m.Method, m.Payload, err))
+		}
 
 	default:
 		out(m.Method + " " + string(m.Payload))

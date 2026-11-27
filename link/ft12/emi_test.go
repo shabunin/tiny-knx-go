@@ -230,6 +230,10 @@ func TestEMIModuleResetRestoresLinkLayer(t *testing.T) {
 	module.port.Write(AppendFixed(nil, ControlResetInd))
 
 	module.waitFor(t, "link layer mode again", func() bool { return bytes.Equal(module.emiMode, emiSwitchLinkLayer) })
+
+	if _, ok := emiToCEMI(nil); ok {
+		t.Error("emiToCEMI(nil) succeeded")
+	}
 }
 
 func unhex(t *testing.T, s string) []byte {

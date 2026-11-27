@@ -90,7 +90,7 @@ func (e *lineEditor) Close() {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 
-		ioctl(syscall.TCSETS, &e.saved)
+		_ = ioctl(syscall.TCSETS, &e.saved)
 
 		history := e.history
 		if len(history) > maxHistory {
@@ -98,8 +98,9 @@ func (e *lineEditor) Close() {
 		}
 
 		if e.file != "" {
-			os.MkdirAll(dirOf(e.file), 0o755)
-			os.WriteFile(e.file, []byte(strings.Join(history, "\n")+"\n"), 0o644)
+			if os.MkdirAll(dirOf(e.file), 0o755) == nil {
+				_ = os.WriteFile(e.file, []byte(strings.Join(history, "\n")+"\n"), 0o644)
+			}
 		}
 	})
 }

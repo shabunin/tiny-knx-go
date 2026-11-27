@@ -165,7 +165,7 @@ func runLink(inputs, outputs specs, trace bool) {
 			log.Fatal(err)
 		}
 
-		gateway.Bridge(bus, l, spec.String())
+		gateway.BridgeOrExit(bus, l, spec.String())
 		lines = append(lines, l)
 	}
 
@@ -205,7 +205,7 @@ func runLink(inputs, outputs specs, trace bool) {
 		lineAddr       = cemi.NewIndividualAddr3(1, 1, 0)
 	)
 
-	for i, l := range lines {
+	for _, l := range lines {
 		if addr := l.Address(); addr != 0 {
 			defaultTunnels = append(defaultTunnels, addr)
 
@@ -215,7 +215,7 @@ func runLink(inputs, outputs specs, trace bool) {
 		}
 
 		if l.Spec.Has("device") && l.Module == nil {
-			log.Fatalf("%s: device works with ft12 and usb only", inputs[i])
+			log.Fatalf("%s: device works with ft12 and usb only", l.Spec)
 		}
 	}
 
@@ -426,7 +426,12 @@ func commands(devices []progDevice) {
 		case "":
 		case "p":
 			n := 1
-			fmt.Sscan(fields[1], &n)
+			if fields[1] != "" {
+				if _, err := fmt.Sscan(fields[1], &n); err != nil {
+					fmt.Println("Usage: p [N [on|off]]")
+					continue
+				}
+			}
 
 			if n < 1 || n > len(devices) {
 				fmt.Println("No such device")

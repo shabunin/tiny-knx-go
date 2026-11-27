@@ -552,3 +552,66 @@ func TestSearch(t *testing.T) {
 		t.Errorf("Found %+v", servers)
 	}
 }
+
+func TestTunnelIgnoresMismatchedConfirm(t *testing.T) {
+	s := newFakeServer(t)
+	s.mu.Lock()
+	s.noConfirm = true
+	s.mu.Unlock()
+
+	tun := dial(t, s)
+
+	req := groupWrite(7)
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- tun.Send(req)
+	}()
+
+	eventually(t, "tunnelling request sent", func() bool {
+		return s.count(&knxnet.TunnellingRequest{}) >= 1
+	})
+
+	// Send a failing L_Data.con for a different destination first; Tunnel must ignore it.
+	wrong := groupWrite(7)
+	wrong.Destination = uint16(cemi.NewGroupAddr3(2, 2, 2))
+	wrong.Control1 |= cemi.Control1HasError
+	s.indicate(&cemi.LDataCon{LData: wrong.LData})
+
+	// Now send the matching positive L_Data.con.
+	con := &cemi.LDataCon{LData: req.LData}
+	con.Source = tunnelAddr
+	s.indicate(con)
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("Send returned %v, want nil", err)
+	}
+}
+
+func TestRouterBusyInterruptOnClose(t *testing.T) {
+	a, b := routerPair(t)
+
+	// Send an extreme WaitTime (65.5s -> clamped) plus a lost message so we know it was processed.
+	_, _ = b.tx.WriteTo(knxnet.Encode(&knxnet.RoutingBusy{WaitTime: 65535}), b.group)
+	_, _ = b.tx.WriteTo(knxnet.Encode(&knxnet.RoutingLostMessage{Lost: 2}), b.group)
+
+	eventually(t, "routing lost processed", func() bool { return a.Lost() == 2 })
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- a.Send(groupWrite(1))
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+
+	start := time.Now()
+	_ = a.Close()
+
+	if err := <-errCh; !errors.Is(err, link.ErrClosed) {
+		t.Fatalf("Send after Close returned %v, want link.ErrClosed", err)
+	}
+
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Errorf("Close blocked on RoutingBusy wait for %v", elapsed)
+	}
+}

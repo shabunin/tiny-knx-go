@@ -12,13 +12,15 @@ import (
 // multicast sockets of routing participants.
 func listenReusable(addr *net.UDPAddr) (*net.UDPConn, error) {
 	config := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
-		var err error
+		var sockErr error
 
-		c.Control(func(fd uintptr) {
-			err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
-		})
+		if err := c.Control(func(fd uintptr) {
+			sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
+		}); err != nil {
+			return err
+		}
 
-		return err
+		return sockErr
 	}}
 
 	conn, err := config.ListenPacket(context.Background(), "udp4", addr.String())

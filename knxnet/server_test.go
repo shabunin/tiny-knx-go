@@ -451,3 +451,78 @@ func TestServerSearchAndDescription(t *testing.T) {
 		t.Errorf("Ack %+v", r)
 	}
 }
+
+func TestServerConnectReservesTunnels(t *testing.T) {
+	tunnels := []cemi.IndividualAddr{cemi.NewIndividualAddr3(1, 1, 1), cemi.NewIndividualAddr3(1, 1, 2)}
+	s := NewServer(ServerConfig{Control: serverEndpoint, Tunnels: tunnels})
+
+	for i := 0; i < 253; i++ {
+		ep := HPAI{ProtocolUDP, [4]byte{10, 0, 0, 10}, uint16(40000 + i)}
+		s.HandlePacket(t0, ep, Encode(&ConnectRequest{Control: ep, Data: ep, Type: DeviceManagementConnection}))
+
+		ev, _ := s.NextEvent()
+		r, _ := Decode(ev.Packet)
+		if resp := r.(*ConnectResponse); resp.Status != StatusOK {
+			t.Fatalf("mgmt conn %d failed: %+v", i, resp)
+		}
+
+		for {
+			if _, ok := s.NextEvent(); !ok {
+				break
+			}
+		}
+	}
+
+	// The 254th non-tunnel connection must be rejected so the 2 tunnels remain available.
+	ep := HPAI{ProtocolUDP, [4]byte{10, 0, 0, 11}, 45000}
+	s.HandlePacket(t0, ep, Encode(&ConnectRequest{Control: ep, Data: ep, Type: DeviceManagementConnection}))
+	ev, _ := s.NextEvent()
+	if r, _ := Decode(ev.Packet); r.(*ConnectResponse).Status != StatusNoMoreConnections {
+		t.Fatalf("expected StatusNoMoreConnections, got %+v", r)
+	}
+
+	for i, wantAddr := range tunnels {
+		tep := HPAI{ProtocolUDP, [4]byte{10, 0, 0, 12}, uint16(46000 + i)}
+		s.HandlePacket(t0, tep, Encode(&ConnectRequest{Control: tep, Data: tep, Type: TunnelConnection, Layer: TunnelLinkLayer}))
+		ev, _ := s.NextEvent()
+		r, _ := Decode(ev.Packet)
+		if resp := r.(*ConnectResponse); resp.Status != StatusOK || resp.Address != wantAddr {
+			t.Fatalf("tunnel %d got %+v, want addr %v", i, resp, wantAddr)
+		}
+
+		for {
+			if _, ok := s.NextEvent(); !ok {
+				break
+			}
+		}
+	}
+}
+
+func TestDeviceInfoDIBLengthCap(t *testing.T) {
+	info := DeviceInfo{
+		Medium:           0x02,
+		Address:          cemi.NewIndividualAddr3(1, 1, 0),
+		Name:             "capped",
+		Families:         make([]ServiceFamily, 130),
+		Secured:          make([]ServiceFamily, 130),
+		ManufacturerData: make([]byte, 300),
+		Tunnelling:       &TunnellingInfo{MaxAPDU: MaxAPDU, Slots: make([]TunnelSlot, 70)},
+	}
+
+	for i := range info.Families {
+		info.Families[i] = ServiceFamily{ID: uint8(i), Version: 1}
+		info.Secured[i] = ServiceFamily{ID: uint8(i), Version: 1}
+	}
+
+	raw := Encode(&SearchResponse{Device: info})
+	svc, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("Decode capped SearchResponse: %v", err)
+	}
+
+	got := svc.(*SearchResponse).Device
+	if len(got.Families) != 126 || len(got.Secured) != 126 || len(got.ManufacturerData) != 253 || len(got.Tunnelling.Slots) != 62 {
+		t.Errorf("got lengths families=%d secured=%d mfg=%d slots=%d",
+			len(got.Families), len(got.Secured), len(got.ManufacturerData), len(got.Tunnelling.Slots))
+	}
+}

@@ -69,14 +69,17 @@ func (app *AppData) Pack(buffer []byte) {
 	}
 
 	buffer[0] = byte(dataLength)
+	buffer[1] = byte(app.Command>>2) & 3
 
 	if app.Numbered {
 		buffer[1] |= 1<<6 | (app.SeqNumber&15)<<2
 	}
 
-	buffer[1] |= byte(app.Command>>2) & 3
-
-	copy(buffer[2:], app.Data)
+	if len(app.Data) == 0 {
+		buffer[2] = 0
+	} else {
+		copy(buffer[2:2+dataLength], app.Data)
+	}
 
 	buffer[2] &= 63
 	buffer[2] |= byte(app.Command&3) << 6
@@ -130,8 +133,8 @@ func unpackTransportUnit(data []byte, unit *TransportUnit) (uint, error) {
 
 	dataLength := int(data[0])
 
-	// The TPCI byte and dataLength bytes of APCI/data must follow the length byte.
-	if len(data) < 3 || len(data) < dataLength+2 {
+	// The TPCI byte and at least 1 APCI/data byte (total dataLength+2) must follow the length byte.
+	if dataLength == 0 || len(data) < dataLength+2 {
 		return 0, io.ErrUnexpectedEOF
 	}
 

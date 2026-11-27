@@ -19,6 +19,7 @@
 //	knxmon -port /dev/serial0 -scan 1.1          # list the devices of line 1.1
 //	knxmon -port /dev/serial0 -props 1.1.3       # read all properties of a device
 //	knxmon -port /dev/serial0 -serial-address 00c501004122:1.4.2  # set an address by serial number
+//	knxmon -port /dev/serial0 -prog 1.4.5=off    # switch programming mode off over the bus
 //	knxmon -port /dev/serial0 -baos              # BAOS mode: datapoints of the module's ObjectServer
 //	knxmon -port /dev/serial0 -baos -set 2=01 -get 1  # set and send DP 2, read DP 1 from the bus
 //	knxmon -port tcp://192.168.2.29 -baos        # the same through knxgw -o baos (or unix:PATH)
@@ -79,6 +80,7 @@ func main() {
 	read := flag.String("read", "", "send a group read to GA, e.g. 1/1/1")
 	info := flag.String("info", "", "read the identity of the device at this individual address")
 	progMode := flag.Bool("progmode", false, "list the devices in programming mode, until interrupted")
+	setProg := flag.String("prog", "", "switch the programming mode of a device over the bus: IA=on or IA=off, e.g. 1.1.3=off")
 	memory := flag.String("memory", "", "dump memory of a device: IA:ADDRESS:COUNT in hex, e.g. 1.1.3:4000:40")
 	key := flag.String("key", "", "authorize with this key (hex, e.g. ffffffff) before -memory")
 	serialAddress := flag.String("serial-address", "", "assign an address by serial number, without programming mode: SERIAL:IA, e.g. 00c501004122:1.4.2")
@@ -281,6 +283,22 @@ func main() {
 		return
 	}
 
+	if *setProg != "" {
+		iaText, state, _ := strings.Cut(*setProg, "=")
+
+		ia, err := cemi.NewIndividualAddrString(iaText)
+		if err != nil || state != "on" && state != "off" {
+			log.Fatalf("-prog %q: want IA=on or IA=off", *setProg)
+		}
+
+		if err := mgmt.SetProgrammingMode(l, ia, state == "on"); err != nil {
+			log.Fatal(err)
+		}
+
+		log.Printf("%v: programming mode %s", ia, state)
+		return
+	}
+
 	for ind := range l.Inbound() {
 		fmt.Println(time.Now().Format("15:04:05.000"), pretty.Frame(&ind.LData))
 	}
@@ -289,6 +307,7 @@ func main() {
 		log.Printf("%d frames were dropped", dropped)
 	}
 
+	l.Close()
 	os.Exit(1)
 }
 

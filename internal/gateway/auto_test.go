@@ -113,4 +113,12 @@ func TestAutoModule(t *testing.T) {
 	if a.Line() != nil || servers.Load() != 2 {
 		t.Errorf("line %v, %d ObjectServers", a.Line(), servers.Load())
 	}
+
+	if err := a.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+
+	if err := a.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
 }

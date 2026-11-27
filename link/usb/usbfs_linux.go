@@ -210,21 +210,31 @@ func openDevice(info DeviceInfo) (*Device, error) {
 }
 
 func (d *Device) transfer(ep byte, p []byte, timeout uint32) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
-	if d.closed {
-		return 0, os.ErrClosed
-	}
+	for {
+		if d.closed {
+			return 0, os.ErrClosed
+		}
 
-	t := bulkTransfer{ep: uint32(ep), len: uint32(len(p)), timeout: timeout, data: unsafe.Pointer(&p[0])}
+		t := bulkTransfer{ep: uint32(ep), len: uint32(len(p)), timeout: timeout, data: unsafe.Pointer(&p[0])}
 
-	n, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(d.fd), usbdevfsBulk, uintptr(unsafe.Pointer(&t)))
-	if errno != 0 {
+		n, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(d.fd), usbdevfsBulk, uintptr(unsafe.Pointer(&t)))
+		if errno == 0 {
+			return int(n), nil
+		}
+
+		if errno == syscall.EINTR {
+			continue
+		}
+
 		return 0, errno
 	}
-
-	return int(n), nil
 }
 
 // Read waits for a report from the interface.
@@ -256,7 +266,7 @@ func (d *Device) Write(p []byte) (int, error) {
 func (d *Device) reattach() {
 	if d.detached {
 		cmd := usbIoctl{ifno: int32(d.iface), code: int32(usbdevfsConnect)}
-		ioctl(d.fd, usbdevfsIoctl, unsafe.Pointer(&cmd))
+		_ = ioctl(d.fd, usbdevfsIoctl, unsafe.Pointer(&cmd))
 	}
 }
 
@@ -272,7 +282,7 @@ func (d *Device) Close() error {
 	d.closed = true
 
 	iface := uint32(d.iface)
-	ioctl(d.fd, usbdevfsReleaseInterface, unsafe.Pointer(&iface))
+	_ = ioctl(d.fd, usbdevfsReleaseInterface, unsafe.Pointer(&iface))
 	d.reattach()
 
 	return syscall.Close(d.fd)

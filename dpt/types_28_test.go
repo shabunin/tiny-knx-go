@@ -82,4 +82,10 @@ func TestDPT_28001(t *testing.T) {
 	if len(dst) != 17 {
 		t.Errorf("Lost or gained something [%s] => [%s]", src, dst)
 	}
+
+	for _, short := range [][]byte{nil, {}, {0x00}} {
+		if err := dst.Unpack(short); err != ErrInvalidLength {
+			t.Errorf("Unpack(%x) = %v, want %v", short, err, ErrInvalidLength)
+		}
+	}
 }

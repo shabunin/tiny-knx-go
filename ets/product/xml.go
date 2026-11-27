@@ -149,12 +149,17 @@ func (p *Product) model() *model {
 // dpst converts "9.001" to the datapoint subtype ID "DPST-9-1".
 func dpst(dpt string) string {
 	main, sub, _ := strings.Cut(dpt, ".")
-	return "DPST-" + main + "-" + strings.TrimLeft(sub, "0")
+	sub = strings.TrimLeft(sub, "0")
+	if sub == "" {
+		sub = "0"
+	}
+
+	return "DPST-" + main + "-" + sub
 }
 
 func escape(s string) string {
 	var b strings.Builder
-	xml.EscapeText(&b, []byte(s))
+	_ = xml.EscapeText(&b, []byte(s))
 
 	return b.String()
 }
@@ -176,11 +181,11 @@ const databaseTemplate = `<?xml version="1.0" encoding="utf-8"?>
             </Code>
             <ParameterTypes>
 {{- range .Params}}
-              <ParameterType Id="{{.TypeID}}" Name="{{x .Name}}">
+              <ParameterType Id="{{x .TypeID}}" Name="{{x .Name}}">
 {{- if .Values}}
                 <TypeRestriction Base="Value" SizeInBit="{{.Bits}}">
 {{- $type := .TypeID}}{{range .Values}}
-                  <Enumeration Text="{{x .Text}}" Value="{{.Value}}" Id="{{$type}}_EN-{{.Value}}" />
+                  <Enumeration Text="{{x .Text}}" Value="{{.Value}}" Id="{{x $type}}_EN-{{.Value}}" />
 {{- end}}
                 </TypeRestriction>
 {{- else}}
@@ -191,7 +196,7 @@ const databaseTemplate = `<?xml version="1.0" encoding="utf-8"?>
             </ParameterTypes>
             <Parameters>
 {{- range .Params}}
-              <Parameter Id="{{.ID}}" Name="{{x .Name}}" ParameterType="{{.TypeID}}" Text="{{x .Text}}" Value="{{.Default}}">
+              <Parameter Id="{{.ID}}" Name="{{x .Name}}" ParameterType="{{x .TypeID}}" Text="{{x .Text}}" Value="{{.Default}}">
                 <Memory CodeSegment="{{$.AppID}}_RS-04-00000" Offset="{{.Offset}}" BitOffset="0" />
               </Parameter>
 {{- end}}

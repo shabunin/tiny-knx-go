@@ -18,8 +18,10 @@ import (
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/shabunin/tiny-knx-go/baos"
 )
@@ -134,13 +136,23 @@ type Server struct {
 	connsMu   sync.Mutex
 	conns     map[*conn]bool
 	listeners []func(Response)
+
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 // NewServer returns a server of the hub. Datapoints may have names, which requests may use
 // instead of IDs; if namesFile is set, the names are read from it, {"name": ID, ...}, and the
 // methods "set name" and "remove name" write it.
 func NewServer(hub Hub, namesFile string) (*Server, error) {
-	s := &Server{hub: hub, namesFile: namesFile, names: map[string]uint16{}, idNames: map[uint16]string{}, conns: map[*conn]bool{}}
+	s := &Server{
+		hub:       hub,
+		namesFile: namesFile,
+		names:     map[string]uint16{},
+		idNames:   map[uint16]string{},
+		conns:     map[*conn]bool{},
+		done:      make(chan struct{}),
+	}
 
 	if namesFile != "" {
 		data, err := os.ReadFile(namesFile)
@@ -212,9 +224,69 @@ func (s *Server) setName(id uint16, name string) error {
 		return nil
 	}
 
-	data, _ := json.MarshalIndent(s.names, "", "  ")
+	data, err := json.MarshalIndent(s.names, "", "  ")
+	if err != nil {
+		return err
+	}
 
-	return os.WriteFile(s.namesFile, append(data, '\n'), 0o644)
+	return writeFileAtomic(s.namesFile, append(data, '\n'), 0o644)
+}
+
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		return err
+	}
+
+	if err := f.Close(); err != nil {
+		return err
+	}
+
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+
+	ok = true
+
+	return nil
+}
+
+// Close stops indication broadcasting and closes connected clients.
+func (s *Server) Close() error {
+	s.closeOnce.Do(func() {
+		close(s.done)
+
+		s.connsMu.Lock()
+		for c := range s.conns {
+			_ = c.nc.Close()
+		}
+		s.connsMu.Unlock()
+	})
+
+	return nil
 }
 
 // Serve accepts clients on l until it closes.
@@ -243,6 +315,10 @@ func (c *conn) send(r Response) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if err := c.nc.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+
 	_, err = c.nc.Write(append(line, '\n'))
 
 	return err
@@ -252,6 +328,13 @@ func (s *Server) serveConn(nc net.Conn) {
 	c := &conn{nc: nc}
 
 	s.connsMu.Lock()
+	select {
+	case <-s.done:
+		s.connsMu.Unlock()
+		_ = nc.Close()
+		return
+	default:
+	}
 	s.conns[c] = true
 	s.connsMu.Unlock()
 
@@ -268,7 +351,9 @@ func (s *Server) serveConn(nc net.Conn) {
 	for scanner.Scan() {
 		var req Request
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
-			c.send(Response{Method: "error", Payload: ErrPayload.Error()})
+			if c.send(Response{Method: "error", Payload: ErrPayload.Error()}) != nil {
+				return
+			}
 			continue
 		}
 
@@ -280,23 +365,42 @@ func (s *Server) serveConn(nc net.Conn) {
 
 func (s *Server) broadcast(r Response) {
 	s.connsMu.Lock()
-	defer s.connsMu.Unlock()
-
+	conns := make([]*conn, 0, len(s.conns))
 	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	listeners := slices.Clone(s.listeners)
+	s.connsMu.Unlock()
+
+	for _, c := range conns {
 		if c.send(r) != nil {
 			c.nc.Close()
 		}
 	}
 
-	for _, f := range s.listeners {
+	for _, f := range listeners {
 		f(r)
 	}
 }
 
 func (s *Server) broadcastIndications() {
-	indications, _ := s.hub.Subscribe()
+	indications, unsub := s.hub.Subscribe()
+	defer unsub()
 
-	for ind := range indications {
+	for {
+		var (
+			ind baos.Indication
+			ok  bool
+		)
+		select {
+		case <-s.done:
+			return
+		case ind, ok = <-indications:
+			if !ok {
+				return
+			}
+		}
+
 		s.mu.Lock()
 
 		if ind.Restarted {

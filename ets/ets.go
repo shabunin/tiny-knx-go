@@ -87,6 +87,7 @@ type Device struct {
 	progVersion  [5]byte
 	configured   bool
 	onConfigured func()
+	onSaveError  func(error)
 }
 
 // Attach adds the System B interface objects and memory to d and applies the configuration saved
@@ -146,6 +147,14 @@ func (e *Device) OnConfigured(f func()) {
 	e.mu.Unlock()
 }
 
+// OnSaveError registers a function that is called when Storage.Save returns an error. It runs on
+// the device's goroutine.
+func (e *Device) OnSaveError(f func(error)) {
+	e.mu.Lock()
+	e.onSaveError = f
+	e.mu.Unlock()
+}
+
 // ProgramVersion returns PID_PROG_VERSION as ETS wrote it: manufacturer ID (2 bytes), application
 // number (2 bytes) and application version.
 func (e *Device) ProgramVersion() [5]byte {
@@ -165,17 +174,29 @@ func (e *Device) Param(offset int) byte {
 	return 0
 }
 
-// ParamBytes returns a copy of n parameter bytes at offset. Bytes outside the loaded application
-// segment are 0. Parameters are big-endian.
+// ParamBytes returns a copy of up to n parameter bytes at offset once all tables are loaded, or
+// nil if the device is not configured or offset is outside the loaded application segment.
+// Parameters are big-endian.
 func (e *Device) ParamBytes(offset, n int) []byte {
+	if offset < 0 || n <= 0 {
+		return nil
+	}
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	params := make([]byte, n)
-
-	if data := e.tables[applicationProgram].data(); offset >= 0 && offset < len(data) {
-		copy(params, data[offset:])
+	if !e.isConfigured() {
+		return nil
 	}
+
+	data := e.tables[applicationProgram].data()
+	if offset >= len(data) {
+		return nil
+	}
+
+	avail := min(n, len(data)-offset)
+	params := make([]byte, avail)
+	copy(params, data[offset:offset+avail])
 
 	return params
 }
@@ -206,10 +227,13 @@ func (e *Device) update() {
 	}
 
 	onConfigured := e.onConfigured
+	onSaveError := e.onSaveError
 	e.mu.Unlock()
 
 	if e.storage != nil {
-		e.storage.Save(image)
+		if err := e.storage.Save(image); err != nil && onSaveError != nil {
+			onSaveError(err)
+		}
 	}
 
 	e.dev.Bind(bindings)
@@ -227,9 +251,12 @@ func (e *Device) save() {
 
 	e.mu.Lock()
 	image := e.encode()
+	onSaveError := e.onSaveError
 	e.mu.Unlock()
 
-	e.storage.Save(image)
+	if err := e.storage.Save(image); err != nil && onSaveError != nil {
+		onSaveError(err)
+	}
 }
 
 // interfaceObject returns the interface object of a table. Its functions run with the device lock

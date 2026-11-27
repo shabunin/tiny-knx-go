@@ -133,7 +133,7 @@ func describe(ind *cemi.LDataInd) (string, color.RGBA) {
 // their datapoint type.
 func value(app *cemi.AppData) string {
 	switch data := app.Data; {
-	case app.Command == cemi.GroupValueRead:
+	case app.Command == cemi.GroupValueRead || len(data) == 0:
 		return ""
 	case len(data) == 1 && data[0] <= 1:
 		return [2]string{"off", "on"}[data[0]]

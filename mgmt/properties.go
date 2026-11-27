@@ -159,7 +159,7 @@ func readValue(c *transport.Client, d apdu.PropertyDescriptionResponse, max uint
 
 	var value []byte
 
-	for start := uint16(1); start <= n; start += perRequest {
+	for start := uint16(1); start <= n; {
 		chunk := n - start + 1
 		if chunk > perRequest {
 			chunk = perRequest
@@ -171,6 +171,12 @@ func readValue(c *transport.Client, d apdu.PropertyDescriptionResponse, max uint
 		}
 
 		value = append(value, data...)
+
+		if uint32(start)+uint32(perRequest) > uint32(n) {
+			break
+		}
+
+		start += perRequest
 	}
 
 	return elements, value, nil

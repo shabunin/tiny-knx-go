@@ -228,7 +228,9 @@ func (s *scan) process(addr cemi.IndividualAddr, p *probe) {
 
 		case transport.EventConnected:
 			p.connected = true
-			p.conn.Send(now, apdu.Encode(apdu.DeviceDescriptorRead{}))
+			if err := p.conn.Send(now, apdu.Encode(apdu.DeviceDescriptorRead{})); err != nil && p.result == nil {
+				p.result = &Found{Address: addr, Err: err}
+			}
 
 		case transport.EventConfirmed:
 			p.deadline = now.Add(s.config.ResponseTimeout)

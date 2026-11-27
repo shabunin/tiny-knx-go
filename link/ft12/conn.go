@@ -224,9 +224,14 @@ func (conn *Conn) write(data []byte) error {
 
 // Close terminates the connection. If the port implements io.Closer, it is closed too.
 func (conn *Conn) Close() error {
+	return conn.close(nil)
+}
+
+func (conn *Conn) close(readErr error) error {
 	var err error
 
 	conn.once.Do(func() {
+		conn.readErr = readErr
 		close(conn.done)
 
 		if closer, ok := conn.port.(io.Closer); ok {
@@ -249,6 +254,7 @@ func (conn *Conn) Err() error {
 
 func (conn *Conn) serve() {
 	defer close(conn.inbound)
+	defer close(conn.resets)
 
 	var decoder Decoder
 	buffer := make([]byte, 64)
@@ -263,8 +269,7 @@ func (conn *Conn) serve() {
 		}
 
 		if err != nil {
-			conn.readErr = err
-			conn.Close()
+			_ = conn.close(err)
 
 			return
 		}
@@ -274,7 +279,7 @@ func (conn *Conn) serve() {
 			continue
 		}
 
-		decoder.Write(buffer[:n])
+		_, _ = decoder.Write(buffer[:n])
 
 		for {
 			frame, ok := decoder.Next()
@@ -296,7 +301,7 @@ func (conn *Conn) handle(frame Frame) {
 		}
 
 	case KindFixed:
-		conn.write([]byte{Ack})
+		_ = conn.write([]byte{Ack})
 
 		if frame.Control == ControlResetInd {
 			conn.restarted.Store(true)
@@ -312,7 +317,7 @@ func (conn *Conn) handle(frame Frame) {
 		}
 
 	case KindVariable:
-		conn.write([]byte{Ack})
+		_ = conn.write([]byte{Ack})
 
 		// A frame with the same FCB and payload as the previous one is a retransmission, sent
 		// because our acknowledgement got lost.

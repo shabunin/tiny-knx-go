@@ -134,6 +134,144 @@ object table is ignored.
     over UDP. Not yet tested with a real IP BAOS or its clients; the version of the service family
     (the major protocol version) is a guess.
 
+12. ✅ Downloads without ETS: `ets/knxproj` reads a project archive and computes for a System B
+    device (07B0) the address table, the association table in the order ETS writes it (the
+    sending address of each object first, by object number, then the other links by object and
+    address, as read from devices that ETS loaded), the group object table and the parameter
+    segments, with the load procedure of the mask version from knx_master.xml and the
+    application's steps merged into it (full `ap1`, partial `par`, `grp`, `par,grp`).
+    `mgmt.Download` runs the steps over a `transport.Client`, `mgmt.AssignAddress` assigns an
+    address in programming mode or by serial number, `cmd/knxprog` does both. Tested with the
+    ETS 6 projects of knx-demo and the five devices of `knxvbus -sim` (knxprojects/): on the mock
+    bus, and over KNXnet/IP against fresh `knxvbus` lines, where the devices worked as configured.
+    Not yet compared with an image that ETS downloaded, nor tried on a real device. Assumed: the
+    first link of an object is its sending address; the table sizes in the mask's
+    LdCtrlRelSegment are placeholders; LdCtrlCompareProp after LdCtrlLoadImageProp compares with
+    the loaded value; steps for load state machines the application does not use (5) may fail.
+
+    The Dynamic section is evaluated (choose/when with value lists and relational tests): it
+    picks the ComObjectRef of each group object (an object without one in use gets descriptor
+    0000 in System B, as ETS loaded a kBerry; without choices of objects at all, the first
+    reference), and
+    the member of each union that is written (the one in use, else DefaultUnionParameter, else a
+    lone member). Parameters out of unions are all written, in use or not. Text parameters follow
+    TextParameterEncoding (iso-8859-1). LdCtrlWriteProp/LoadImageProp take StartElement and Count
+    (the PID_MCB_TABLE writes of the BAOS 83x application).
+
+    BIM M112 (mask version 0701, PropertyMappedLsms 0), full downloads of ProductProcedure
+    applications: each LdCtrlAbsSegment, LdCtrlTaskSegment, LdCtrlTaskPtr, LdCtrlTaskCtrl1/2 is
+    an additional load control (event 3), and the absolute segments with data, tables or
+    parameters are written before the LdCtrlLoadCompleted of their load state machine (segments
+    with nothing in them, the RAM of the values, are only allocated). The load state machines are
+    memory-mapped: an 11-octet record at 0104h (state machine in the high nibble of the first
+    octet, event in the low one; an additional control has its type in octet 1, a reserved
+    octet, then the fields as in PID_LOAD_STATE_CONTROL), the states read at B6EAh–B6EDh. The
+    layout is the one of xknx-editor, checked there against ETS dumps of an MV-0701 device. The
+    task segment is address, PEI type, manufacturer, application number, version. Tables, as
+    read from the applications' seed data: address table = count with the individual address,
+    the individual address (not written: a download must not change it), group addresses;
+    association table = count, (TSAP, ASAP) octets, in the order of System B (assumed);
+    group object table = count, RAM flags pointer (2), then pointer (2), configuration, type per
+    object; only the configuration octet is set (U7 T6 W4 R3 C2, priority 1–0, bit 5 the
+    memory type kept), an object not in use loses its communication flag (as xknx-editor
+    found). Not yet checked on a device: `knxprog` downloads 0701 devices only with
+    `-experimental`; `knxprog -verify` (mgmt.Verify) reads what a full download writes, EEPROM
+    segments, System B tables and segments through PID_TABLE_REFERENCE and the program version,
+    and reports the differing bytes, to compare with a device that ETS programmed first.
+    Checked on a real kBerry (1.4.1, BAOS 83x 1.0, 1000 objects, programmed by ETS 6): no
+    difference. Memory services carry 12 bytes by default, what a standard frame holds: a device
+    with a long MAX_APDU_LENGTH (the kBerry's) answers a longer MemoryRead with an extended
+    frame, which an EMI2 module, a TP-UART link or a standard-frame tunnel does not pass, and the
+    read gets no response; `knxprog -max-data` raises it for a line that passes extended frames.
+
+    Not supported: BIM M112 partial downloads, mask 0705 (property-mapped), System 1 and BCU 2,
+    parameters in properties other than a hidden check, writing the firmware code of a
+    "Parameters+APP" segment, modules (ETS 5.7+), password-protected
+    projects.
+
+    First check of a BIM M112 against ETS (Zennio QUAD 1.4.3, `-verify`): 7 of 9 segments
+    differ. Past the end of a segment's data the device has FF (erased flash) where knxprog
+    writes 00, so ETS writes only the data, not the whole segment; the configuration octets of
+    the group object table and table entries at 4000h and 4200h differ too. `knxprog -verify
+    -dump DIR` saves both sides of each differing region for the analysis.
+
+13. ✅ Editing projects without ETS: `ets/knxproj.Editor` (`cmd/knxedit`) imports a product
+    database (.knxprod) into a project archive and adds device instances. The data of the
+    manufacturer is converted as ETS converts it (recipe of the knxproj skill of
+    coil-claude-skills, from a Zennio product database against the same product in an ETS 6.3
+    export): the root `<KNX>` of the project's files (schema, CreatedBy, ToolVersion), only the
+    languages of the project, LF in text (scripts) and CRLF between elements, no
+    VisibleDescription of products (attribute and translation). The signature of the product
+    database is left out: it is not valid in a project. For a manufacturer the project has, new
+    application programs are added and Hardware.xml and Catalog.xml merged element by element
+    (by Id, RefId, Identifier, AttributeName). The project's knx_master.xml is kept and must know
+    the manufacturer and the mask versions. A device goes into the first segment of its line
+    (area, line and segment added if missing), with the next DI number and Puid, LastUsedPuid
+    and LastModified of project.xml, its serial number and IndividualAddressLoaded if given, the
+    default parameters, no links, an empty `<Security />` (without it ETS takes the device for
+    one from another tool and switches Secure on) and no GroupObjectTree (ETS shows the group
+    objects once the parameters are opened). Changed XML is written from a raw-token tree
+    (xmltree.go) that keeps the bytes of all text, prefixes, attribute order, the byte order mark
+    and CRLF; unchanged entries of the archive are copied compressed as they were, the others
+    written with their sizes in the header (no data descriptors), so a pass without changes gives
+    the archive byte for byte (tested on the ETS 6 exports in knxprojects/).
+
+    Signatures: ETS checks each folder against its .signature (RSA in ETS; ETS reports "no valid
+    signature" or "invalid import data"). `cmd/knxedit/knxproj-sign.ps1` signs on Windows with the
+    installed ETS: CheckDirectorySignature and SignDirectory of Knx.Ets.XmlSigning.dll (non-public
+    static, through reflection in Windows PowerShell 5.1), the signature without its BOM, only the
+    folders that do not check. Checked 2026-11-26: the Ekinex EK-CG2-TP (APEKCG2TP01, ETS 5.7
+    data) added at 1.4.4 of realtinyknx, signed with ETS 6.3.7959, all four folders
+    SignatureFoundAndValid. Parameter types TypeTime (a count of its unit) and TypeFloat "DPT 9"
+    (2-octet float, rounded, the smallest exponent) are downloaded since. ETS 6.3 imported it.
+
+14. ✅ Configuring devices without ETS (2026-11-27): the Editor sets parameters (`SetParameters`),
+    does what opening the Parameters window does (`OpenParameters`, also after `AddDevice`), adds
+    group ranges and group addresses and links group objects (`Link`, the first group address the
+    sending one), and describes a device (`Describe`, `knxedit -describe`). The Dynamic section is
+    evaluated with the rules of coil-claude-skills (knxproj_app.py, checked against ETS on several
+    hundred devices), in dynamic.go, for downloads too: a choose takes the value of a parameter
+    only if it is shown, internal (no ParameterRefRef) or stored, else only its default when,
+    repeated until it no longer changes; the Assigns of whens that become active run (of all
+    active whens when the window opens); the project keeps only values other than the default
+    (ParameterInstanceRef); the GroupObjectTree has a node for each active Channel with a text and
+    each ParameterBlock with ShowInComObjectTree, folders without objects left out; the
+    ChannelId of a link is the one Channel of the object. A parameter must be shown when it is
+    set, so settings go in order. ParameterCalculation scripts (JavaScript, VBScript) are not
+    run: if an input of one changes, its outputs must be set too, or the change is refused (QUAD
+    Plus: GnrBin, input n binary → P-9 gnrBin_virtual = 1). After a change ETS's load flag of the
+    device goes (ParametersLoaded, CommunicationPartLoaded). A hidden parameter in a property
+    (QUAD Plus CheckHWType, 0/78 HARDWARE_TYPE) is a check at the start of the download, as ETS
+    compares it (coil-claude-skills, Ekinex). A usage with no object in use no longer takes all
+    objects for in use (the fallback is for applications without ComObjectRefRefs).
+
+    Checked 2026-11-27 on line 1.4 (realtinyknx-prog.knxproj, signed for ETS): the kBerry
+    (BAOS 83x) got datapoints 12–15 (DPT 1) linked with 1/0/1, 1/1/1, 1/0/10 and 1/1/2, partial
+    download (par,grp) 1m54s and `-verify` equal; the ekinex EK-CG2-TP input 1 sends cyclically
+    (30 s) to 1/0/1, LED L1 from the bus on 1/0/10, full download 2m4s; on the bus 1.4.4 sends
+    1/0/1 every 30.0 s and the kBerry's ObjectServer shows DP 12 Off and DP 14 On after a write
+    of 1/0/10. Load procedure details found on the kBerry: LdCtrlWriteProp of PID_MCB_TABLE with
+    Verify="false" is answered with no elements, and its LdCtrlLoadImageProp is rejected (object 4
+    has no PID 27): both are not errors, as for ETS.
+
+    The QUAD Plus 1.6 (M-0071_A-4241-16-CD69) has one relative segment "Parameters+APP" of
+    410763 bytes: parameters in 0–2100, the rest firmware code, of which the Mask selects 41 KB
+    in 7 ranges (4 above 64 KB). ETS 6.3 downloaded it through knxgw on the Pi (the gateway's
+    monitor logs each MemoryExtWrite), 74 s: it read the program version and load state first,
+    found the application loaded, and wrote only the parameters (2100 bytes) and the three
+    tables (626, 6, 10), all with MemoryExtWrite of 10 bytes (SupportsExtendedMemoryServices),
+    without reading back. Compared byte for byte with our image, which then gave three rules:
+    (1) a segment whose Mask leaves bytes out gets only its parameters written, with a check of
+    the program version on the device first (writing the code, for another application, is not
+    supported); (2) with DownloadInvisibleParameters="Background", parameters that the Dynamic
+    section shows but not with these values keep the segment's data (the unused sensor function
+    of input 1: 588 bytes), internal ones are written; without the option all are written as
+    before (unknown for ETS); (3) a group object in use without a group address has no
+    communication flag (the input lock, 1300 for 1700). `-verify` of 1.4.5 then gave the
+    device equal (2758 bytes with MemoryExtRead, 58 s), the kBerry and Ekinex still equal, and
+    the heartbeat on 1/1/1 every 30 s reaches kBerry datapoint 13. Verify compares a segment
+    up to the end of its parameters and data: the Ekinex writes its own state after them.
+
 ## Hardware notes
 
 - BAOS modules (kBerry = BAOS 838): 19200 baud, 8 data bits, even parity, 1 stop bit. The driver

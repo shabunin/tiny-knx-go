@@ -515,7 +515,16 @@ func (s *Server) connect(now time.Time, control, data HPAI, r *ConnectRequest) {
 		return
 	}
 
-	if len(s.conns) >= 255 {
+	reserved := 0
+	if r.Type != TunnelConnection {
+		for _, addr := range s.config.Tunnels {
+			if !s.tunnelInUse(addr) {
+				reserved++
+			}
+		}
+	}
+
+	if len(s.conns)+reserved >= 255 {
 		fail(StatusNoMoreConnections)
 		return
 	}

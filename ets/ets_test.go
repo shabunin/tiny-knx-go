@@ -233,9 +233,38 @@ func TestImage(t *testing.T) {
 		t.Errorf("Application segment %+v", s)
 	}
 
-	for _, bad := range [][]byte{nil, []byte("E\x02"), image[:len(image)-1], append(image, 0)} {
+	// An image of version 1, without the checksum, still loads and is saved as version 2.
+	v1 := append([]byte(nil), image[:len(image)-4]...)
+	v1[1] = 1
+
+	old := &Device{}
+	if !old.decode(v1) {
+		t.Fatal("decode of a version 1 image failed")
+	}
+
+	if old.progVersion != e.progVersion || !bytes.Equal(old.encode(), image) {
+		t.Errorf("Version 1 image restored as\n% x, want\n% x", old.encode(), image)
+	}
+
+	if (&Device{}).decode(v1[:len(v1)-1]) {
+		t.Error("Decoded a truncated version 1 image")
+	}
+
+	flipped := append([]byte(nil), image...)
+	flipped[2] ^= 1
+
+	for _, bad := range [][]byte{nil, []byte("E\x03"), image[:len(image)-1], append(append([]byte(nil), image...), 0), flipped} {
 		if (&Device{}).decode(bad) {
 			t.Errorf("Decoded a bad image % x", bad)
 		}
+	}
+
+	unconfigured := &Device{}
+	unconfigured.tables[applicationProgram] = loaded(&unconfigured.memory, 1, 2, 3, 4)
+	if got := unconfigured.ParamBytes(0, 4); got != nil {
+		t.Errorf("Unconfigured ParamBytes = % x, want nil", got)
+	}
+	if got := unconfigured.ParamBytes(0, -1); got != nil {
+		t.Errorf("Negative ParamBytes = % x, want nil", got)
 	}
 }

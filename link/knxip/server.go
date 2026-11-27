@@ -65,6 +65,7 @@ type TunnelServer struct {
 	packets chan serverPacket
 	frames  chan tunnelFrame
 	done    chan struct{}
+	served  chan struct{}
 	once    sync.Once
 	wg      sync.WaitGroup
 
@@ -210,6 +211,7 @@ func newTunnelServer(control, search *net.UDPConn, listener *net.TCPListener, co
 		packets:  make(chan serverPacket, 16),
 		frames:   make(chan tunnelFrame, 64),
 		done:     make(chan struct{}),
+		served:   make(chan struct{}),
 		tunnels:  make(map[uint8]*serverTunnel),
 		objects:  make(map[uint8]*ObjectServerConn),
 		outbox:   make(chan objectMessage, 64),
@@ -261,6 +263,8 @@ func (s *TunnelServer) Close() error {
 		s.closeStreams()
 	})
 
+	<-s.served
+
 	return nil
 }
 
@@ -286,14 +290,22 @@ func (s *TunnelServer) write(event knxnet.ServerEvent) {
 		s.streamsMu.Unlock()
 
 		if conn != nil {
-			conn.SetWriteDeadline(time.Now().Add(time.Second))
-			conn.Write(event.Packet)
+			if err := conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+				conn.Close()
+				return
+			}
+
+			if _, err := conn.Write(event.Packet); err != nil {
+				conn.Close()
+			}
 		}
 
 		return
 	}
 
-	s.control.WriteToUDP(event.Packet, &net.UDPAddr{IP: net.IP(event.To.IP[:]), Port: int(event.To.Port)})
+	if _, err := s.control.WriteToUDP(event.Packet, &net.UDPAddr{IP: net.IP(event.To.IP[:]), Port: int(event.To.Port)}); err != nil && !isClosed(err) {
+		s.logf("UDP write to %v: %v", event.To, err)
+	}
 }
 
 // accept takes connections over TCP.
@@ -331,7 +343,16 @@ func (s *TunnelServer) accept() {
 func (s *TunnelServer) readStream(conn net.Conn, peer knxnet.HPAI) {
 	defer s.wg.Done()
 
+	idle := s.config.Server.ConnectionTimeout
+	if idle <= 0 {
+		idle = knxnet.DefaultServerConfig.ConnectionTimeout
+	}
+
 	for {
+		if err := conn.SetReadDeadline(time.Now().Add(idle)); err != nil {
+			break
+		}
+
 		header := make([]byte, 6)
 		if _, err := io.ReadFull(conn, header); err != nil {
 			break
@@ -344,6 +365,10 @@ func (s *TunnelServer) readStream(conn net.Conn, peer knxnet.HPAI) {
 
 		packet := make([]byte, total)
 		copy(packet, header)
+
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			break
+		}
 
 		if _, err := io.ReadFull(conn, packet[6:]); err != nil {
 			break
@@ -409,6 +434,8 @@ func (s *TunnelServer) read(conn *net.UDPConn) {
 }
 
 func (s *TunnelServer) serve() {
+	defer close(s.served)
+
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 
@@ -482,20 +509,32 @@ func (s *TunnelServer) serve() {
 
 // handle runs f on the server and carries out the events.
 func (s *TunnelServer) handle(f func(now time.Time)) {
+	var sends []knxnet.ServerEvent
+	var closedLinks []link.Link
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	f(time.Now())
 
 	for {
 		event, ok := s.server.NextEvent()
 		if !ok {
+			s.mu.Unlock()
+
+			for _, ev := range sends {
+				s.write(ev)
+			}
+
+			for _, l := range closedLinks {
+				l.Close()
+			}
+
 			return
 		}
 
 		switch event.Kind {
 		case knxnet.ServerSend:
-			s.write(event)
+			sends = append(sends, event)
 
 		case knxnet.ServerOpened:
 			secured := ""
@@ -527,7 +566,7 @@ func (s *TunnelServer) handle(f func(now time.Time)) {
 			if t, ok := s.tunnels[event.Channel]; ok {
 				delete(s.tunnels, event.Channel)
 				close(t.send)
-				t.link.Close()
+				closedLinks = append(closedLinks, t.link)
 			}
 
 			s.closeObjectServer(event.Channel)
@@ -575,7 +614,13 @@ func (s *TunnelServer) open(channel uint8, addr cemi.IndividualAddr) {
 		}
 	}
 
+	inbound := t.link.Inbound()
+
+	s.wg.Add(2)
+
 	go func() {
+		defer s.wg.Done()
+
 		for req := range t.send {
 			t.sending.Lock()
 			err := t.link.Send(req)
@@ -589,15 +634,27 @@ func (s *TunnelServer) open(channel uint8, addr cemi.IndividualAddr) {
 	}()
 
 	go func() {
-		for ind := range t.link.Inbound() {
-			if ind.Control2.IsGroupAddr() || cemi.IndividualAddr(ind.Destination) == addr {
-				t.sending.Lock()
-				ok := deliver(tunnelFrame{tunnel: t, ind: ind})
-				t.sending.Unlock()
+		defer s.wg.Done()
 
+		for {
+			select {
+			case ind, ok := <-inbound:
 				if !ok {
 					return
 				}
+
+				if ind.Control2.IsGroupAddr() || cemi.IndividualAddr(ind.Destination) == addr {
+					t.sending.Lock()
+					ok := deliver(tunnelFrame{tunnel: t, ind: ind})
+					t.sending.Unlock()
+
+					if !ok {
+						return
+					}
+				}
+
+			case <-s.done:
+				return
 			}
 		}
 	}()
@@ -625,9 +682,10 @@ func (s *TunnelServer) closeObjectServer(channel uint8) {
 }
 
 func (s *TunnelServer) shutdown() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	var sends []knxnet.ServerEvent
+	var links []link.Link
 
+	s.mu.Lock()
 	for channel := range s.server.Connections() {
 		s.server.Disconnect(channel)
 	}
@@ -639,18 +697,27 @@ func (s *TunnelServer) shutdown() {
 		}
 
 		if event.Kind == knxnet.ServerSend {
-			s.write(event)
+			sends = append(sends, event)
 		}
 	}
 
 	for channel, t := range s.tunnels {
 		delete(s.tunnels, channel)
 		close(t.send)
-		t.link.Close()
+		links = append(links, t.link)
 	}
 
 	for channel := range s.objects {
 		s.closeObjectServer(channel)
+	}
+	s.mu.Unlock()
+
+	for _, ev := range sends {
+		s.write(ev)
+	}
+
+	for _, l := range links {
+		l.Close()
 	}
 
 	s.control.Close()

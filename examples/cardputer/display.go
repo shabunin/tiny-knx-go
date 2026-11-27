@@ -5,6 +5,7 @@ package main
 import (
 	"image/color"
 	"machine"
+	"sync"
 
 	"tinygo.org/x/drivers/pixel"
 	"tinygo.org/x/drivers/st7789"
@@ -80,6 +81,7 @@ func (l *line) clear(bg color.RGBA) {
 
 // console is a scrolling text console: the top row is a status line, the bottom row the input.
 type console struct {
+	mu      sync.Mutex
 	display *st7789.Device
 	buf     line
 
@@ -106,10 +108,16 @@ func (c *console) drawRow(row int, text string, fg, bg color.RGBA) {
 }
 
 func (c *console) status(text string, fg color.RGBA) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	c.drawRow(0, text, fg, color.RGBA{0x20, 0x20, 0x40, 0xFF})
 }
 
 func (c *console) input(text string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if len(text) > columns-3 {
 		text = text[len(text)-(columns-3):]
 	}
@@ -119,6 +127,9 @@ func (c *console) input(text string) {
 
 // print adds a line at the bottom of the scrolling area, wrapped at the screen width.
 func (c *console) print(text string, fg color.RGBA) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	println(text)
 
 	for {

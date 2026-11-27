@@ -94,13 +94,13 @@ func emiFromCEMI(frame []byte) ([]byte, error) {
 
 // emiToCEMI converts an EMI2 L_Data message to cEMI, or reports false for other messages.
 func emiToCEMI(emi []byte) ([]byte, bool) {
-	switch cemi.MessageCode(emi[0]) {
-	case cemi.LDataReqCode, cemi.LDataConCode, cemi.LDataIndCode:
-	default:
+	if len(emi) < 8 {
 		return nil, false
 	}
 
-	if len(emi) < 8 {
+	switch cemi.MessageCode(emi[0]) {
+	case cemi.LDataReqCode, cemi.LDataConCode, cemi.LDataIndCode:
+	default:
 		return nil, false
 	}
 

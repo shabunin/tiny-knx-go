@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/shabunin/tiny-knx-go/baos"
 	"github.com/shabunin/tiny-knx-go/knxnet"
@@ -196,7 +197,12 @@ func (c *baosConn) read() {
 }
 
 func (c *baosConn) Send(message []byte) error {
+	if err := c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+
 	_, err := c.conn.Write(appendBAOSFrame(nil, message))
+
 	return err
 }
 
@@ -333,6 +339,10 @@ func serveBAOSConn(conn net.Conn, h *BAOSHub) {
 	write := func(message []byte) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
+
+		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return err
+		}
 
 		_, err := conn.Write(appendBAOSFrame(nil, message))
 

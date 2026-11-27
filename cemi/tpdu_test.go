@@ -5,6 +5,8 @@ package cemi
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"math/rand"
 	"testing"
 
@@ -190,6 +192,19 @@ func TestUnpackTransportUnit(t *testing.T) {
 			if len(app.Data) > 1 && !bytes.Equal(data[3:], app.Data[1:]) {
 				t.Error("Trailing data mismatch", data[3:], app.Data[1:])
 			}
+		}
+
+		// dataLength == 0 in a non-control frame must not panic.
+		var unit TransportUnit
+		if _, err := unpackTransportUnit([]byte{0x00, 0x00, 0x80}, &unit); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("Zero dataLength: got %v, want %v", err, io.ErrUnexpectedEOF)
+		}
+
+		// Packing onto non-zero buffer must overwrite reserved/stale bits cleanly.
+		dirty := []byte{0xFF, 0xFF, 0xFF}
+		(&AppData{Command: GroupValueWrite}).Pack(dirty)
+		if !bytes.Equal(dirty, []byte{1, 0, 0x80}) {
+			t.Errorf("Dirty pack: got % x, want 01 00 80", dirty)
 		}
 	})
 }

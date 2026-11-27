@@ -106,8 +106,11 @@ func main() {
 
 		println("kBerry ready, address", d.Address().String())
 
-		err = d.Run(l)
-		println("device stopped:", err.Error())
+		if err = d.Run(l); err != nil {
+			println("device stopped:", err.Error())
+		} else {
+			println("device stopped")
+		}
 		l.Close()
 		time.Sleep(2 * time.Second)
 	}

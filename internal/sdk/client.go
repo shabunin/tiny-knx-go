@@ -15,6 +15,7 @@ type Client struct {
 	conn       net.Conn
 	broadcasts chan Message
 
+	writeMu sync.Mutex
 	mu      sync.Mutex
 	next    int
 	pending map[string]chan Message
@@ -115,8 +116,26 @@ func (c *Client) Call(method string, payload any) (json.RawMessage, error) {
 	c.pending[id] = ch
 	c.mu.Unlock()
 
-	line, _ := json.Marshal(Request{ID: json.RawMessage(id), Method: method, Payload: data})
-	if _, err := c.conn.Write(append(line, '\n')); err != nil {
+	line, err := json.Marshal(Request{ID: json.RawMessage(id), Method: method, Payload: data})
+	if err != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+
+		return nil, err
+	}
+
+	c.writeMu.Lock()
+	if err = c.conn.SetWriteDeadline(time.Now().Add(Timeout)); err == nil {
+		_, err = c.conn.Write(append(line, '\n'))
+	}
+	c.writeMu.Unlock()
+
+	if err != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+
 		return nil, err
 	}
 
@@ -128,7 +147,9 @@ func (c *Client) Call(method string, payload any) (json.RawMessage, error) {
 
 		if m.Method == "error" {
 			var code string
-			json.Unmarshal(m.Payload, &code)
+			if json.Unmarshal(m.Payload, &code) != nil {
+				code = string(m.Payload)
+			}
 
 			return nil, Error(code)
 		}

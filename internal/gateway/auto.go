@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"io"
 	"sync"
 	"time"
@@ -110,20 +111,30 @@ func (a *AutoModule) Line() Uplink {
 // Close closes the module in the mode it is in.
 func (a *AutoModule) Close() error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	if a.closed {
+		a.mu.Unlock()
+		return nil
+	}
 
 	a.closed = true
-
-	if a.line != nil {
-		a.line.Close()
-	}
-
-	if a.closer != nil {
-		a.closer.Close()
-	}
-
+	line, closer := a.line, a.closer
 	a.line, a.client, a.closer = nil, nil, nil
 	a.endSwitch()
+	a.mu.Unlock()
+
+	if line != nil {
+		line.Close()
+	}
+
+	if closer != nil {
+		closer.Close()
+	}
+
+	if a.up != nil {
+		a.up.Close()
+	}
+
+	a.poke()
 
 	return nil
 }
@@ -183,7 +194,9 @@ func (a *AutoModule) toLine() {
 		}
 
 		if line := a.Line(); line != nil {
-			line.Send(&cemi.LDataReq{LData: ind.LData})
+			if err := line.Send(&cemi.LDataReq{LData: ind.LData}); err != nil && !errors.Is(err, link.ErrClosed) {
+				a.config.Log("Sending to the module: %v", err)
+			}
 		}
 	}
 }
@@ -292,7 +305,9 @@ func (a *AutoModule) openLink() error {
 
 	go func() {
 		for ind := range line.Inbound() {
-			a.up.Send(&cemi.LDataReq{LData: ind.LData})
+			if err := a.up.Send(&cemi.LDataReq{LData: ind.LData}); err != nil && !errors.Is(err, link.ErrClosed) {
+				a.config.Log("Delivering to the virtual line: %v", err)
+			}
 		}
 
 		a.mu.Lock()

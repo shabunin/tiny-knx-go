@@ -33,6 +33,9 @@ import (
 	"machine"
 	"strings"
 	"time"
+
+	"github.com/shabunin/tiny-knx-go/cemi"
+	"github.com/shabunin/tiny-knx-go/link/knxip"
 )
 
 func main() {
@@ -67,17 +70,30 @@ func main() {
 	con.input("")
 
 	config := tunnelConfig(s)
-	tunnel := dialGateway(con, ip, s.gateway, config)
-	con.print(help, grey)
+	dialing := make(chan *knxip.Tunnel, 1)
+	go func() { dialing <- dialGateway(con, ip, s.gateway, config) }()
+
+	var tunnel *knxip.Tunnel
 
 	ticker := time.NewTicker(10 * time.Millisecond)
 
 	for {
+		var inbound <-chan *cemi.LDataInd
+		if tunnel != nil {
+			inbound = tunnel.Inbound()
+		}
+
 		select {
-		case ind, ok := <-tunnel.Inbound():
+		case t := <-dialing:
+			tunnel = t
+			con.print(help, grey)
+
+		case ind, ok := <-inbound:
 			if !ok {
 				con.print("tunnel closed", red)
-				tunnel = dialGateway(con, ip, s.gateway, config)
+				_ = tunnel.Close()
+				tunnel = nil
+				go func() { dialing <- dialGateway(con, ip, s.gateway, config) }()
 				break
 			}
 
@@ -86,7 +102,11 @@ func main() {
 
 		case <-ticker.C:
 			if line, ok := editor.poll(); ok && !s.configure(con, line) {
-				execute(con, tunnel, line)
+				if tunnel == nil {
+					con.print("tunnel not connected", yellow)
+				} else {
+					execute(con, tunnel, line)
+				}
 			}
 		}
 	}

@@ -35,7 +35,8 @@ roadmap are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `device` | A KNX device: group objects with flags, programming mode, individual address programming, interface objects and properties, memory services | ✓ |
 | `ets` | Makes a device programmable by ETS as a System B device (07B0): table objects, load state machine, memory, parameters, persistence | ✓ |
 | `ets/product` | Describes the ETS product of a device in Go: writes its product database (XML for a .knxprod) and gives the firmware its group objects and parameters | ✓ |
-| `mgmt` | Management procedures for tools: line scan, reading all properties of a device | ✓ |
+| `mgmt` | Management procedures for tools: line scan, reading all properties of a device, assigning individual addresses (programming mode or serial number), running load procedures (downloads, with the memory-mapped load state machines of BIM M112), comparing a device with a download (Verify) | ✓ |
+| `ets/knxproj` | Reads ETS projects (.knxproj): devices, group addresses, parameters; computes what ETS downloads into System B devices (tables, parameter segments, the merged load procedure of knx_master.xml) and BIM M112 devices (absolute segments with tables and parameters, the application's load procedure), with the Dynamic section and unions; edits projects without ETS (Editor: imports product databases, adds devices, writes unchanged files back byte for byte) | |
 
 **Links to the bus**
 
@@ -54,9 +55,11 @@ roadmap are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 | Command | Description |
 | :--- | :--- |
-| `cmd/knxmon` | Bus tool over kBerry, TP-UART, KNXnet/IP tunnel or routing: monitor, group reads/writes, line scan, device properties and memory, KNXnet/IP search; `-baos` talks to an ObjectServer on a serial port, `tcp://`, `udp://` (KNXnet/IP) or `unix:` |
+| `cmd/knxmon` | Bus tool over kBerry, TP-UART, KNXnet/IP tunnel or routing: monitor, group reads/writes, line scan, device properties and memory, programming mode on/off over the bus, KNXnet/IP search; `-baos` talks to an ObjectServer on a serial port, `tcp://`, `udp://` (KNXnet/IP) or `unix:` |
 | `cmd/knxgw` | Gateway between media, like ffmpeg: inputs kBerry/EMI2, TP-UART, tunnel, routing; outputs KNXnet/IP interface, routing, monitor. BAOS mode serves the ObjectServer like an IP BAOS over TCP, KNXnet/IP (found by search) or a unix socket, and the datapoints as JSON like dobaos; `baos_auto` switches a module between both modes |
 | `cmd/baosctl` | REPL for the JSON datapoints of knxgw, a port of dobaos.tool, with history, line editing and completion |
+| `cmd/knxprog` | Programs devices from an ETS project without ETS: assigns individual addresses (`-part ia` only that) and downloads applications, parameters and group addresses (full or partial) of System B devices and, experimentally, BIM M112 devices (0701), over any medium of knxgw; `-verify` compares a device with the project without writing |
+| `cmd/knxedit` | Edits ETS projects without ETS: imports a product database (.knxprod) as ETS converts it, adds a device by order number, with its serial number, sets parameters as the Parameters window (dynamic section, Assigns), adds group ranges and group addresses, links group objects; `-describe` prints a device's parameters and objects; `knxproj-sign.ps1` signs the result on Windows with the installed ETS's signing library |
 | `cmd/knxvbus` | Virtual KNX line with devices, served as a KNXnet/IP interface that ETS finds and tunnels to; simulated switch, dimmer, push buttons, thermostat and heating |
 
 **Internal**, shared by the commands

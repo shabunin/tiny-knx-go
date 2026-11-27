@@ -147,7 +147,7 @@ func main() {
 			log.Fatal(err)
 		}
 
-		gateway.Bridge(bus, realLine, spec.Target)
+		gateway.BridgeOrExit(bus, realLine, spec.Target)
 
 		tunnelsSet := false
 		flag.Visit(func(f *flag.Flag) { tunnelsSet = tunnelsSet || f.Name == "tunnels" })
@@ -311,6 +311,7 @@ func startProgrammable(bus *mock.Bus, number int, addr cemi.IndividualAddr, dir 
 	if err != nil {
 		log.Fatalf("Device %d: %v", number, err)
 	}
+	e.OnSaveError(func(err error) { log.Printf("Device %d: saving ETS image: %v", number, err) })
 
 	report := func() {
 		if !e.Configured() {
@@ -371,19 +372,58 @@ func (f fileStorage) Load() ([]byte, error) {
 }
 
 func (f fileStorage) saveAddress(addr cemi.IndividualAddr) error {
-	if err := os.MkdirAll(filepath.Dir(string(f)), 0o755); err != nil {
-		return err
-	}
-
-	return os.WriteFile(string(f)+".address", []byte(addr.String()), 0o644)
+	return writeFileAtomic(string(f)+".address", []byte(addr.String()))
 }
 
 func (f fileStorage) Save(image []byte) error {
-	if err := os.MkdirAll(filepath.Dir(string(f)), 0o755); err != nil {
+	return writeFileAtomic(string(f), image)
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 
-	return os.WriteFile(string(f), image, 0o644)
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+
+	ok = true
+
+	return nil
 }
 
 // A hostedDevice is a device on the virtual line, with its application if it is simulated.

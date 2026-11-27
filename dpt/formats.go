@@ -47,7 +47,7 @@ func packB2(bs [2]bool) (b byte) {
 }
 
 func unpackB2(data byte, b0 *bool, b1 *bool) error {
-	if uint8(data) > 15 {
+	if uint8(data) > 3 {
 		return ErrBadReservedBits
 	}
 

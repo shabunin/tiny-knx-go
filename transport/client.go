@@ -2,6 +2,7 @@ package transport
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -196,6 +197,26 @@ func (c *Client) ReadProperty(object, propertyID uint8, start uint16, count uint
 	return nil, ErrRejected
 }
 
+// WriteProperty writes count elements of a property, starting at index start, and returns the
+// value the device answers with.
+func (c *Client) WriteProperty(object, propertyID uint8, start uint16, count uint8, data []byte) ([]byte, error) {
+	ref := apdu.PropertyRef{Object: object, PropertyID: propertyID, Count: count, Start: start}
+
+	response, err := c.Request(apdu.PropertyValueWrite{PropertyRef: ref, Data: data}, func(a apdu.APDU) bool {
+		r, ok := a.(apdu.PropertyValueResponse)
+		return ok && r.Object == object && r.PropertyID == propertyID && r.Start == start
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if r := response.(apdu.PropertyValueResponse); r.Count != 0 {
+		return r.Data, nil
+	}
+
+	return nil, ErrRejected
+}
+
 // DescribeProperty reads the description of a property, by its ID or, with propertyID 0, by its
 // index in the object. A description with MaxElements 0 means that there is no such property.
 func (c *Client) DescribeProperty(object, propertyID, index uint8) (apdu.PropertyDescriptionResponse, error) {
@@ -203,7 +224,15 @@ func (c *Client) DescribeProperty(object, propertyID, index uint8) (apdu.Propert
 
 	response, err := c.Request(request, func(a apdu.APDU) bool {
 		r, ok := a.(apdu.PropertyDescriptionResponse)
-		return ok && r.Object == object && (propertyID == 0 && r.Index == index || r.PropertyID == propertyID)
+		if !ok || r.Object != object {
+			return false
+		}
+
+		if propertyID == 0 {
+			return r.Index == index
+		}
+
+		return r.PropertyID == propertyID
 	})
 	if err != nil {
 		return apdu.PropertyDescriptionResponse{}, err
@@ -242,6 +271,42 @@ func (c *Client) ReadMemory(address uint16, count uint8) ([]byte, error) {
 	}
 
 	return nil, ErrRejected
+}
+
+// ReadMemoryExt reads memory at a 24-bit address with MemoryExtRead.
+func (c *Client) ReadMemoryExt(address uint32, count uint8) ([]byte, error) {
+	response, err := c.Request(apdu.MemoryExtRead{Count: count, Address: address}, func(a apdu.APDU) bool {
+		r, ok := a.(apdu.MemoryExtReadResponse)
+		return ok && r.Address == address
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	r := response.(apdu.MemoryExtReadResponse)
+	if r.Code != apdu.ReturnSuccess {
+		return nil, fmt.Errorf("%w (return code %#02x)", ErrRejected, r.Code)
+	}
+
+	return r.Data, nil
+}
+
+// WriteMemoryExt writes memory at a 24-bit address with MemoryExtWrite and waits for the
+// response.
+func (c *Client) WriteMemoryExt(address uint32, data []byte) error {
+	response, err := c.Request(apdu.MemoryExtWrite{Address: address, Data: data}, func(a apdu.APDU) bool {
+		r, ok := a.(apdu.MemoryExtWriteResponse)
+		return ok && r.Address == address
+	})
+	if err != nil {
+		return err
+	}
+
+	if code := response.(apdu.MemoryExtWriteResponse).Code; code != apdu.ReturnSuccess {
+		return fmt.Errorf("%w (return code %#02x)", ErrRejected, code)
+	}
+
+	return nil
 }
 
 // exec runs f on the client's goroutine and waits for it. It returns false if the client stopped.

@@ -239,6 +239,12 @@ func (d *Device) Run(l link.Link) error {
 	addr := d.address
 	d.mu.Unlock()
 
+	defer func() {
+		d.mu.Lock()
+		d.link = nil
+		d.mu.Unlock()
+	}()
+
 	if setter, ok := l.(link.AddressSetter); ok {
 		if err := setter.SetAddress(addr); err != nil {
 			return err
@@ -321,7 +327,11 @@ func (d *Device) flush(l link.Link) {
 		}
 
 		out := d.queue[0]
+		d.queue[0] = outgoing{}
 		d.queue = d.queue[1:]
+		if len(d.queue) == 0 {
+			d.queue = d.queue[:0]
+		}
 		d.mu.Unlock()
 
 		err := l.Send(out.req)
@@ -477,7 +487,7 @@ func (d *Device) processConn(now time.Time) {
 			}
 
 			if response := d.handleManagement(request, true); response != nil && d.conn == conn {
-				conn.Send(now, apdu.Encode(response))
+				_ = conn.Send(now, apdu.Encode(response))
 			}
 		}
 	}
@@ -503,7 +513,7 @@ func (d *Device) setAddress(addr cemi.IndividualAddr) {
 	d.address = addr
 
 	if setter, ok := d.link.(link.AddressSetter); ok {
-		d.later(func() { setter.SetAddress(addr) })
+		d.later(func() { _ = setter.SetAddress(addr) })
 	}
 
 	if f := d.onAddressChange; f != nil {

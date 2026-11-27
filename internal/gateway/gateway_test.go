@@ -214,3 +214,46 @@ func TestBridge(t *testing.T) {
 		}
 	}
 }
+
+func TestBridgeStopsCleanlyOnClose(t *testing.T) {
+	virtual, lineA, lineB := mock.NewBus(), mock.NewBus(), mock.NewBus()
+
+	linkA := lineA.Attach(cemi.NewIndividualAddr3(1, 1, 250))
+	linkB := lineB.Attach(cemi.NewIndividualAddr3(1, 2, 250))
+
+	closedA := Bridge(virtual, linkA, "line A")
+	Bridge(virtual, linkB, "line B")
+
+	// Closing one real line stops its bridge and reports it, without affecting line B.
+	linkA.Close()
+
+	select {
+	case <-closedA:
+	case <-time.After(time.Second):
+		t.Fatal("the bridge of line A did not report that its line closed")
+	}
+
+	sender := virtual.Attach(cemi.NewIndividualAddr3(1, 3, 5))
+	receiver := lineB.Attach(cemi.NewIndividualAddr3(1, 2, 5))
+
+	req := &cemi.LDataReq{LData: cemi.LData{
+		Control1:    cemi.Control1Request(cemi.PrioLow),
+		Control2:    cemi.Control2GroupAddr | cemi.Control2Hops(6),
+		Destination: 0x0902,
+		Data:        &cemi.AppData{Command: cemi.GroupValueWrite, Data: []byte{2}},
+	}}
+	if err := sender.Send(req); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case ind := <-receiver.Inbound():
+		if ind.Destination != 0x0902 {
+			t.Errorf("got %+v", ind.LData)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("line B bridge stopped working after line A closed")
+	}
+
+	linkB.Close()
+}

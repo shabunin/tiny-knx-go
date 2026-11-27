@@ -30,4 +30,11 @@ func TestDPT_242600(t *testing.T) {
 			t.Errorf("Value \"%s\" after pack/unpack for DPT_242600 differs. Original value was \"%v\"!", dst, src)
 		}
 	}
+
+	for _, bad := range []byte{4, 8, 0xff} {
+		var b0, b1 bool
+		if err := unpackB2(bad, &b0, &b1); err != ErrBadReservedBits {
+			t.Errorf("unpackB2(%#x) = %v, want %v", bad, err, ErrBadReservedBits)
+		}
+	}
 }

@@ -139,12 +139,17 @@ func (d *Device) writeProperty(ref apdu.PropertyRef, data []byte) apdu.APDU {
 		return rejected(ref)
 	}
 
-	if ref.Start != 0 && uint32(ref.Start)+uint32(ref.Count)-1 > uint32(p.MaxElements) {
+	if (ref.Start == 0 && ref.Count != 1) ||
+		(ref.Start != 0 && uint32(ref.Start)+uint32(ref.Count)-1 > uint32(p.MaxElements)) {
 		return rejected(ref)
 	}
 
 	if !p.Write(ref.Start, ref.Count, data) {
 		return rejected(ref)
+	}
+
+	if p.Read == nil {
+		return apdu.PropertyValueResponse{PropertyRef: ref, Data: append([]byte(nil), data...)}
 	}
 
 	return d.readProperty(ref)

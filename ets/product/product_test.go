@@ -183,4 +183,23 @@ func TestWriteXML(t *testing.T) {
 	if !strings.Contains(b.String(), `Text="Time &amp; delay"`) {
 		t.Error("Parameter text is not escaped")
 	}
+
+	if got := dpst("1.000"); got != "DPST-1-0" {
+		t.Errorf("dpst(1.000) = %q, want DPST-1-0", got)
+	}
+
+	special := testProduct()
+	special.Blocks[0].Params[0].Name = `mode&"<1>`
+	var sb bytes.Buffer
+	if err := special.WriteXML(&sb); err != nil {
+		t.Fatal(err)
+	}
+	dec := xml.NewDecoder(bytes.NewReader(sb.Bytes()))
+	for {
+		if _, err := dec.Token(); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatalf("WriteXML with special param name produced invalid XML: %v", err)
+		}
+	}
 }

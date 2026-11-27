@@ -222,7 +222,7 @@ func (r *reader) word() uint16 {
 }
 
 func (r *reader) bytes(n int) []byte {
-	if len(r.data) < n {
+	if n < 0 || len(r.data) < n {
 		r.err = ErrMalformed
 		return nil
 	}
@@ -240,7 +240,7 @@ func (m *Message) Items(v Version) ([]Item, error) {
 	}
 
 	r := reader{v: v, data: m.Body}
-	items := make([]Item, 0, m.Count)
+	items := make([]Item, 0, min(int(m.Count), len(m.Body)/2))
 
 	for i := 0; i < int(m.Count) && r.err == nil; i++ {
 		id := r.word()
@@ -259,7 +259,7 @@ func (m *Message) Descriptions(v Version) ([]Description, error) {
 	}
 
 	r := reader{v: v, data: m.Body}
-	descriptions := make([]Description, 0, m.Count)
+	descriptions := make([]Description, 0, min(int(m.Count), len(m.Body)/2))
 	withDPT := v == Version2 || m.Service == GetDatapointDescription2|ResponseFlag
 
 	for i := 0; i < int(m.Count) && r.err == nil; i++ {
@@ -289,7 +289,7 @@ func (m *Message) Values(v Version) ([]Value, error) {
 	}
 
 	r := reader{v: v, data: m.Body}
-	values := make([]Value, 0, m.Count)
+	values := make([]Value, 0, min(int(m.Count), len(m.Body)/2))
 
 	for i := 0; i < int(m.Count) && r.err == nil; i++ {
 		value := Value{ID: r.word()}
@@ -330,8 +330,12 @@ func (m *Message) Strings(v Version, length int) ([]string, error) {
 		return nil, err
 	}
 
+	if v == Version1 && length < 0 {
+		return nil, ErrMalformed
+	}
+
 	r := reader{v: Version2, data: m.Body}
-	strings := make([]string, 0, m.Count)
+	strings := make([]string, 0, min(int(m.Count), len(m.Body)))
 
 	for i := 0; i < int(m.Count) && r.err == nil; i++ {
 		n := length

@@ -570,9 +570,13 @@ func (d *DeviceInfo) appendDIBs(b []byte) []byte {
 	}
 
 	if t := d.Tunnelling; t != nil {
-		b = append(b, byte(4+4*len(t.Slots)), DIBTunnellingInfo)
+		slots := t.Slots
+		if len(slots) > 62 {
+			slots = slots[:62]
+		}
+		b = append(b, byte(4+4*len(slots)), DIBTunnellingInfo)
 		b = binary.BigEndian.AppendUint16(b, t.MaxAPDU)
-		for _, slot := range t.Slots {
+		for _, slot := range slots {
 			b = binary.BigEndian.AppendUint16(b, uint16(slot.Address))
 			b = binary.BigEndian.AppendUint16(b, slot.Status)
 		}
@@ -584,14 +588,21 @@ func (d *DeviceInfo) appendDIBs(b []byte) []byte {
 		b = binary.BigEndian.AppendUint16(b, e.Descriptor)
 	}
 
-	if len(d.ManufacturerData) > 0 {
-		b = append(append(b, byte(2+len(d.ManufacturerData)), DIBManufacturer), d.ManufacturerData...)
+	if mfg := d.ManufacturerData; len(mfg) > 0 {
+		if len(mfg) > 253 {
+			mfg = mfg[:253]
+		}
+		b = append(append(b, byte(2+len(mfg)), DIBManufacturer), mfg...)
 	}
 
 	return b
 }
 
 func appendFamilies(b []byte, dib uint8, families []ServiceFamily) []byte {
+	if len(families) > 126 {
+		families = families[:126]
+	}
+
 	b = append(b, byte(2+2*len(families)), dib)
 	for _, f := range families {
 		b = append(b, f.ID, f.Version)

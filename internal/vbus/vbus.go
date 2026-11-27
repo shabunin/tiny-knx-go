@@ -87,7 +87,7 @@ func (b *base) Stop() {
 
 func boolValue(o *device.Object) bool {
 	var v dpt.DPT_1001
-	o.Get(&v)
+	_ = o.Get(&v)
 
 	return bool(v)
 }
@@ -96,14 +96,14 @@ func boolValue(o *device.Object) bool {
 // a fraction would lose a step each time it is sent on.
 func percentValue(o *device.Object) float64 {
 	var v dpt.DPT_5001
-	o.Get(&v)
+	_ = o.Get(&v)
 
 	return math.Round(float64(v))
 }
 
 func temperatureValue(o *device.Object) float64 {
 	var v dpt.DPT_9001
-	o.Get(&v)
+	_ = o.Get(&v)
 
 	return float64(v)
 }

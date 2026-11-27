@@ -52,12 +52,14 @@ func search(conn *net.UDPConn, dest *net.UDPAddr, timeout time.Duration) ([]Serv
 		return nil, err
 	}
 
-	conn.SetReadDeadline(time.Now().Add(timeout))
+	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
 
 	var servers []Server
 
 	seen := make(map[string]bool)
-	buffer := make([]byte, 512)
+	buffer := make([]byte, 1024)
 
 	for {
 		n, from, err := conn.ReadFromUDP(buffer)

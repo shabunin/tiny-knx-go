@@ -74,6 +74,12 @@ type Link struct {
 	// their ObjectServer (package baos) in CommModeObjectServer.
 	restoreMode    atomic.Uint32
 	restoreModeSet atomic.Bool
+
+	closed      atomic.Bool
+	closeOnce   sync.Once
+	closeErr    error
+	initPending atomic.Bool
+	initing     atomic.Bool
 }
 
 var (
@@ -511,20 +517,60 @@ func (l *Link) Dropped() uint32 {
 // the mode it was in before Open, in which a BAOS module runs its own application again: an EMI2
 // module to normal mode, a cEMI module to its former communication mode.
 func (l *Link) Close() error {
-	switch l.Protocol() {
-	case ProtocolEMI2:
-		l.send(emiSwitchNormal)
+	l.closeOnce.Do(func() {
+		l.closed.Store(true)
 
-	case ProtocolCEMI:
-		if l.restoreModeSet.Load() {
-			l.sendMu.Lock()
-			l.writeProperty(cemi.ObjectTypeCEMIServer, 1, cemi.PIDCommMode, 1,
-				[]byte{byte(l.restoreMode.Load())}, closeTimeout)
-			l.sendMu.Unlock()
+		switch l.Protocol() {
+		case ProtocolEMI2:
+			_ = l.send(emiSwitchNormal)
+
+		case ProtocolCEMI:
+			if l.restoreModeSet.Load() && l.lockSend(closeTimeout) {
+				_ = l.writeProperty(cemi.ObjectTypeCEMIServer, 1, cemi.PIDCommMode, 1,
+					[]byte{byte(l.restoreMode.Load())}, closeTimeout)
+				l.sendMu.Unlock()
+			}
 		}
+
+		l.closeErr = l.conn.Close()
+	})
+
+	return l.closeErr
+}
+
+// lockSend takes sendMu, waiting up to timeout for a send in flight to end.
+func (l *Link) lockSend(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+
+	for !l.sendMu.TryLock() {
+		if time.Now().After(deadline) {
+			return false
+		}
+
+		time.Sleep(5 * time.Millisecond)
 	}
 
-	return l.conn.Close()
+	return true
+}
+
+func (l *Link) reinit() {
+	l.initPending.Store(true)
+
+	if !l.initing.CompareAndSwap(false, true) {
+		return
+	}
+
+	go func() {
+		defer l.initing.Store(false)
+
+		for l.initPending.Swap(false) {
+			if l.closed.Load() {
+				return
+			}
+
+			_ = l.init()
+		}
+	}()
 }
 
 func (l *Link) serve() {
@@ -542,9 +588,13 @@ func (l *Link) serve() {
 
 			l.dispatch(payload)
 
-		case <-l.conn.Resets():
+		case _, open := <-l.conn.Resets():
+			if !open {
+				return
+			}
+
 			// The module restarted and is back in its default mode.
-			go l.init()
+			l.reinit()
 		}
 	}
 }
@@ -604,7 +654,7 @@ func (l *Link) dispatch(payload []byte) {
 		offer[cemi.Message](l.props, msg)
 
 	case *cemi.MResetInd:
-		go l.init()
+		l.reinit()
 	}
 }
 

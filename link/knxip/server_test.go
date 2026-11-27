@@ -245,3 +245,27 @@ func TestTunnelServerManagement(t *testing.T) {
 		}
 	}
 }
+
+func TestTunnelServerCloseWaits(t *testing.T) {
+	bus := mock.NewBus()
+	s := startTunnelServer(t, bus)
+
+	ctrl := s.Control()
+	tun, err := DialTunnel(fmt.Sprintf("%s:%d", net.IP(ctrl.IP[:]), ctrl.Port), TunnelConfig{})
+	if err != nil {
+		t.Fatalf("DialTunnel: %v", err)
+	}
+	defer tun.Close()
+
+	if err := tun.Send(groupWrite(9)); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+}

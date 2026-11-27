@@ -139,6 +139,34 @@ func TestInterfaceObject(t *testing.T) {
 	}
 }
 
+func TestWriteOnlyProperty(t *testing.T) {
+	tb := startDevice(t, switchActuator(deviceAddr))
+
+	var written []byte
+	tb.device.AddInterfaceObject(InterfaceObject{
+		Type: 0x1234,
+		Properties: []Property{{
+			ID:          201,
+			Type:        pdtUnsignedInt,
+			MaxElements: 2,
+			Write: func(start uint16, count uint8, data []byte) bool {
+				written = append([]byte(nil), data...)
+				return start == 1 && count == 1 && len(data) == 2
+			},
+		}},
+	})
+
+	client := connect(t, tb)
+
+	ref := apdu.PropertyRef{Object: 1, PropertyID: 201, Count: 1, Start: 1}
+	if r := writeProperty(t, client, ref, []byte{0xAB, 0xCD}); r.Count != 1 || !bytes.Equal(r.Data, []byte{0xAB, 0xCD}) {
+		t.Errorf("Write-only property answered %+v, want Count=1 Data=abcd", r)
+	}
+	if !bytes.Equal(written, []byte{0xAB, 0xCD}) {
+		t.Errorf("written = % x, want abcd", written)
+	}
+}
+
 func TestMemory(t *testing.T) {
 	tb := startDevice(t, switchActuator(deviceAddr))
 

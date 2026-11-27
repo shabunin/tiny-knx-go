@@ -577,6 +577,11 @@ func TestClose(t *testing.T) {
 	if err := l.Send(groupWrite(0x0a03, 1)); !errors.Is(err, link.ErrClosed) {
 		t.Errorf("Send after Close: got %v, expected %v", err, link.ErrClosed)
 	}
+
+	// Double Close must be safe.
+	if err := l.Close(); err != nil {
+		t.Errorf("Second Close: %v", err)
+	}
 }
 
 // After a module restarts, its frame count starts again: the next frame follows a reset and has
@@ -618,5 +623,18 @@ func TestConnResetsAfterModuleRestart(t *testing.T) {
 
 	if module.received[n-1].Control&ControlFCB == 0 {
 		t.Errorf("frame after the restart has FCB = 0")
+	}
+
+	if err := conn.Close(); err != nil {
+		t.Fatalf("conn.Close: %v", err)
+	}
+
+	select {
+	case _, open := <-conn.Resets():
+		if open {
+			t.Error("Resets delivered event after Close")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Resets not closed after Close")
 	}
 }

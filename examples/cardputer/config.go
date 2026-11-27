@@ -40,6 +40,9 @@ func (s *settings) marshal() []byte {
 	b := []byte(settingsMagic)
 
 	for _, str := range []string{s.ssid, s.wifiPassword, s.gateway} {
+		if len(str) > 255 {
+			str = str[:255]
+		}
 		b = append(b, byte(len(str)))
 		b = append(b, str...)
 	}
@@ -122,7 +125,12 @@ func unmarshalSettings(b []byte) (*settings, error) {
 }
 
 func loadSettings() (*settings, error) {
-	b := make([]byte, 256)
+	size := int(machine.Flash.EraseBlockSize())
+	if size <= 0 || size > 1024 {
+		size = 1024
+	}
+
+	b := make([]byte, size)
 	if _, err := machine.Flash.ReadAt(b, settingsOffset()); err != nil {
 		return nil, err
 	}
@@ -133,12 +141,17 @@ func loadSettings() (*settings, error) {
 func (s *settings) save() error {
 	off := settingsOffset()
 	size := machine.Flash.EraseBlockSize()
+	data := s.marshal()
+
+	if int64(len(data)) > size {
+		return errors.New("settings exceed flash block")
+	}
 
 	if err := machine.Flash.EraseBlocks(off/size, 1); err != nil {
 		return err
 	}
 
-	_, err := machine.Flash.WriteAt(s.marshal(), off)
+	_, err := machine.Flash.WriteAt(data, off)
 
 	return err
 }

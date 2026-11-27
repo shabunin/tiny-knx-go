@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -460,5 +461,66 @@ func TestServerListenNamesAndBinary(t *testing.T) {
 
 	if r := handle("binary request", 1); r.Payload != ErrPayloadType.Error() {
 		t.Errorf("binary request of a number: %+v", r)
+	}
+}
+
+func TestServerCloseAndClientWriteFailure(t *testing.T) {
+	hub := gateway.NewBAOSHub()
+	namesPath := filepath.Join(t.TempDir(), "names.json")
+
+	s, err := NewServer(hub, namesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.mu.Lock()
+	err = s.setName(1, "lamp")
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatalf("setName: %v", err)
+	}
+
+	raw, err := os.ReadFile(namesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names map[string]uint16
+	if err := json.Unmarshal(raw, &names); err != nil || names["lamp"] != 1 {
+		t.Fatalf("names.json = %q, err=%v", raw, err)
+	}
+
+	serverConn, clientConn := net.Pipe()
+	go s.serveConn(serverConn)
+
+	client := &Client{
+		conn:       clientConn,
+		broadcasts: make(chan Message, 8),
+		pending:    map[string]chan Message{},
+	}
+	go client.read()
+
+	res, err := client.Call("version", nil)
+	if err != nil || string(res) != `"`+Version+`"` {
+		t.Fatalf("version Call = %s, %v", res, err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+
+	// Closing Client conn causes Call Write to fail cleanly without leaking pending entries.
+	_ = client.Close()
+	if _, err := client.Call("version", nil); err == nil {
+		t.Fatal("expected error calling closed Client")
+	}
+
+	client.mu.Lock()
+	leaked := len(client.pending)
+	client.mu.Unlock()
+	if leaked != 0 {
+		t.Errorf("pending map leaked %d entries on write failure", leaked)
 	}
 }

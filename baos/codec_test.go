@@ -223,4 +223,9 @@ func TestStringsAndParameters(t *testing.T) {
 	if err != nil || !bytes.Equal(b, []byte{10, 11, 12}) {
 		t.Errorf("parameters: % x, %v", b, err)
 	}
+
+	m, _ = Parse(Version1, unhex(t, "f0 84 01 02 4c6967"))
+	if _, err := m.Strings(Version1, -1); err != ErrMalformed {
+		t.Errorf("negative v1 string length: %v, want %v", err, ErrMalformed)
+	}
 }

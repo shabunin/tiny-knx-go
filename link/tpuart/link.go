@@ -129,8 +129,10 @@ type Link struct {
 	resets  chan struct{}
 	inbound chan *cemi.LDataInd
 
-	done chan struct{}
-	once sync.Once
+	done            chan struct{}
+	once            sync.Once
+	reconfigPending atomic.Bool
+	reconfiguring   atomic.Bool
 
 	// Used by the serve goroutine only.
 	rx        *receiver
@@ -374,6 +376,29 @@ func (l *Link) serve() {
 	}
 }
 
+// reconfigure sends the settings after an unexpected chip reset, coalescing concurrent resets.
+func (l *Link) reconfigure() {
+	l.reconfigPending.Store(true)
+
+	if !l.reconfiguring.CompareAndSwap(false, true) {
+		return
+	}
+
+	go func() {
+		defer l.reconfiguring.Store(false)
+
+		for l.reconfigPending.Swap(false) {
+			select {
+			case <-l.done:
+				return
+			default:
+			}
+
+			_ = l.configure()
+		}
+	}()
+}
+
 func (l *Link) handle(b byte, now time.Time) {
 	switch l.rx.feed(b, now) {
 	case rxFrameStart:
@@ -382,7 +407,9 @@ func (l *Link) handle(b byte, now time.Time) {
 		// Clear an acknowledgement that the chip may still hold from the previous frame. We
 		// never acknowledge while sending, so as not to acknowledge our own frame.
 		if l.sending() == nil {
-			l.write([]byte{AckInfoReq})
+			if err := l.write([]byte{AckInfoReq}); err != nil && err != link.ErrClosed {
+				_ = l.Close()
+			}
 		}
 
 	case rxHeader:
@@ -393,7 +420,9 @@ func (l *Link) handle(b byte, now time.Time) {
 		l.addressed = !l.echo && l.accepts(head)
 
 		if l.addressed && tx == nil {
-			l.write([]byte{AckInfoReq | AckInfoAddressed})
+			if err := l.write([]byte{AckInfoReq | AckInfoAddressed}); err != nil && err != link.ErrClosed {
+				_ = l.Close()
+			}
 		}
 
 	case rxFrame:
@@ -409,7 +438,7 @@ func (l *Link) handle(b byte, now time.Time) {
 
 		// The chip restarted on its own and forgot its address.
 		if !l.starting.Load() {
-			go l.configure()
+			l.reconfigure()
 		}
 
 	case rxStateInd:

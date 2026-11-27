@@ -520,3 +520,40 @@ func TestClientSetValuesInChunks(t *testing.T) {
 		}
 	}
 }
+
+func TestClientCloseAndForRangeWrap(t *testing.T) {
+	server := resettingServer{newFakeServer(Version2), make(chan struct{}, 1)}
+
+	c, err := NewClient(server, Config{Version: Version2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	err = c.forRange(65534, 4, 2, func(start, n uint16) (Message, error) {
+		calls++
+		if calls > 3 {
+			t.Fatalf("forRange wrapped around: start=%d n=%d", start, n)
+		}
+
+		return Message{Service: GetServerItem | ResponseFlag, Start: start, Count: n}, nil
+	}, func(*Message) error {
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("forRange: %v", err)
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	select {
+	case _, open := <-c.Indications():
+		if open {
+			t.Error("Indications delivered after Close")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Indications not closed after Close")
+	}
+}

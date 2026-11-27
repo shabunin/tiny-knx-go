@@ -196,7 +196,7 @@ func (t *Tunnel) Close() error {
 func readPackets(conn *net.UDPConn, packets chan<- packet, done <-chan struct{}) {
 	defer close(packets)
 
-	buffer := make([]byte, 512)
+	buffer := make([]byte, 1024)
 
 	for {
 		n, from, err := conn.ReadFromUDP(buffer)
@@ -295,10 +295,12 @@ func (t *Tunnel) serve(packets <-chan packet, connected chan<- error) {
 					}
 
 				case *cemi.LDataCon:
-					if pending != nil && acked {
-						finish(confirmation(msg))
-					} else if pending != nil {
-						confirmed = msg
+					if pending != nil && matchesConfirm(pending.msg, msg) {
+						if acked {
+							finish(confirmation(msg))
+						} else {
+							confirmed = msg
+						}
 					}
 				}
 			}
@@ -396,7 +398,20 @@ func sendPacket(conn *net.UDPConn, control *net.UDPAddr, tun *knxnet.Tunnel, eve
 		}
 	}
 
-	conn.WriteToUDP(event.Packet, to)
+	_, _ = conn.WriteToUDP(event.Packet, to)
+}
+
+// matchesConfirm reports whether con may confirm the pending request: it has the same destination.
+// Only that is compared, as a server may fill in or change the rest of the frame, and a
+// confirmation that does not match makes Send wait for its timeout.
+func matchesConfirm(msg cemi.Message, con *cemi.LDataCon) bool {
+	req, ok := msg.(*cemi.LDataReq)
+	if !ok {
+		return true
+	}
+
+	return req.Destination == con.Destination &&
+		req.Control2.IsGroupAddr() == con.Control2.IsGroupAddr()
 }
 
 func confirmation(con *cemi.LDataCon) error {
