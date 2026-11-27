@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/shabunin/tiny-knx-go/go2knx/ets/product"
 	"github.com/shabunin/tiny-knx-go/go2knx/internal/vbus"
 	"github.com/shabunin/tiny-knx-go/go2knx/load"
+	"github.com/shabunin/tiny-knx-go/go2knx/products/bio"
+	"github.com/shabunin/tiny-knx-go/go2knx/products/bio/tkbio4"
 	"github.com/shabunin/tiny-knx-go/link/mock"
 	"github.com/shabunin/tiny-knx-go/mgmt"
 	"github.com/shabunin/tiny-knx-go/transport"
@@ -339,6 +342,98 @@ func TestDownloadSimulated(t *testing.T) {
 	for _, d := range p.Devices {
 		download(t, bus, d, Full)
 		check(t, devices[d], d)
+	}
+}
+
+// TestDownloadBIO puts the binary input/output module into a project as its product database
+// describes it, configures it as the Parameters window of ETS does, downloads it into a device
+// that reads its parameters with the generated firmware code, and checks what the device has.
+func TestDownloadBIO(t *testing.T) {
+	data, err := os.ReadFile(tinytinyknx)
+	if err != nil {
+		t.Skip(err)
+	}
+
+	e, err := EditBytes(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var db bytes.Buffer
+	if err := product.WriteZip(&db, nil, bio.Product); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := e.ImportBytes(db.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+
+	ia := cemi.NewIndividualAddr3(1, 1, 50)
+	serial := apdu.SerialNumber{0x00, 0xfa, 0x74, 0x06, 0x00, 0x01}
+
+	if _, err := e.AddDevice(NewDevice{Address: ia, Product: "TKBIO4", Serial: &serial, AddressLoaded: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	settings := []Setting{
+		{bio.Param(1, "Function"), "Input"}, {bio.Param(1, "Closing"), "Toggle"}, {bio.Param(1, "Debounce"), "70"},
+		{bio.Param(3, "Function"), "Output"}, {bio.Param(3, "Staircase"), "Enabled"}, {bio.Param(3, "StaircaseTime"), "90"},
+		{"HeartbeatEnabled", "Enabled"},
+	}
+	if _, err := e.SetParameters(ia, settings, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.AddGroupAddress(ga("1/5/1"), "Input 1", "1.001"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.AddGroupAddress(ga("1/5/2"), "Output 3", "1.001"); err != nil {
+		t.Fatal(err)
+	}
+
+	links := []struct {
+		object int
+		ga     string
+	}{{tkbio4.ObjInputSwitch(1), "1/5/1"}, {tkbio4.ObjOutputSwitch(3), "1/5/1"}, {tkbio4.ObjOutputStatus(3), "1/5/2"}}
+	for _, l := range links {
+		if err := e.Link(ia, strconv.Itoa(l.object+1), ga(l.ga), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	data, err = e.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := Read(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var d *Device
+	for _, candidate := range p.Devices {
+		if candidate.Address == ia {
+			d = candidate
+		}
+	}
+
+	if d == nil {
+		t.Fatal("No device 1.1.50 in the project")
+	}
+
+	bus := mock.NewBus()
+	h := host(t, bus, d, tkbio4.Objects(), ia)
+
+	download(t, bus, d, Full)
+	check(t, h, d)
+
+	params := tkbio4.Params{Segment: h.ets}
+	if params.Function(1) != tkbio4.FunctionInput || params.Closing(1) != tkbio4.ActionToggle || params.Debounce(1) != 70 ||
+		params.Function(3) != tkbio4.FunctionOutput || params.Staircase(3) != tkbio4.EnabledEnabled || params.StaircaseTime(3) != 90 ||
+		params.HeartbeatEnabled() != tkbio4.EnabledEnabled || params.Function(2) != tkbio4.FunctionDisabled {
+		t.Errorf("Parameters % x", h.ets.ParamBytes(0, tkbio4.ParamSize))
 	}
 }
 

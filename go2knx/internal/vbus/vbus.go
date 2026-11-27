@@ -50,6 +50,8 @@ func New(kind string, d *device.Device, params product.Params, env *Env, logf fu
 		return newButtons(b), nil
 	case "thermostat":
 		return newThermostat(b), nil
+	case "bio":
+		return newBIO(b), nil
 	default:
 		return newHeater(b), nil
 	}

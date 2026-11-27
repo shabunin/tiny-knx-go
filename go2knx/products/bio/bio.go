@@ -7,6 +7,8 @@
 // switch itself off after a staircase time. The module can send a heartbeat.
 package bio
 
+//go:generate go run ../../cmd/knxprod -go tkbio4/tkbio4.go bio
+
 import (
 	"fmt"
 
@@ -40,7 +42,7 @@ const (
 )
 
 // Param returns the name of a parameter of channel ch (1 to Channels), e.g. Param(2, "Function")
-// is "Ch2Function".
+// is "Ch2Function", as the template of the channels names them.
 func Param(ch int, name string) string {
 	return fmt.Sprintf("Ch%d%s", ch, name)
 }
@@ -97,18 +99,17 @@ func describe() *product.Product {
 		b.Object(Heartbeat, "Trigger", "1.017", c|t)
 	})
 
-	for ch := 1; ch <= Channels; ch++ {
-		b := p.Channel(fmt.Sprintf("Channel %d", ch))
-		f := b.Param(Param(ch, "Function"), "Function", function, Disabled)
+	p.Channels(Channels, "Channel %d", func(ch int, b *product.Block) {
+		f := b.Param("Function", "Function", function, Disabled)
 
 		b.When(f, Input, func(b *product.Block) {
-			b.Param(Param(ch, "Contact"), "Contact", contact, 0)
-			b.Param(Param(ch, "Closing"), "On closing", action, On)
-			b.Param(Param(ch, "Opening"), "On opening", action, Off)
-			b.Param(Param(ch, "Debounce"), "Debounce time (ms)", debounce, 30)
-			cyclic := b.Param(Param(ch, "Cyclic"), "Send the state cyclically", enabled, 0)
+			b.Param("Contact", "Contact", contact, 0)
+			b.Param("Closing", "On closing", action, On)
+			b.Param("Opening", "On opening", action, Off)
+			b.Param("Debounce", "Debounce time (ms)", debounce, 30)
+			cyclic := b.Param("Cyclic", "Send the state cyclically", enabled, 0)
 			b.When(cyclic, 1, func(b *product.Block) {
-				b.Param(Param(ch, "Cycle"), "Cycle time (s)", seconds, 300)
+				b.Param("Cycle", "Cycle time (s)", seconds, 300)
 			})
 
 			// Status telegrams of the switched devices update the object, so that toggling follows them.
@@ -117,17 +118,17 @@ func describe() *product.Product {
 		})
 
 		b.When(f, Output, func(b *product.Block) {
-			b.Param(Param(ch, "Relay"), "Relay", contact, 0)
-			b.Param(Param(ch, "Recovery"), "State after bus voltage recovery", recovery, RecoverOff)
-			staircase := b.Param(Param(ch, "Staircase"), "Staircase function", enabled, 0)
+			b.Param("Relay", "Relay", contact, 0)
+			b.Param("Recovery", "State after bus voltage recovery", recovery, RecoverOff)
+			staircase := b.Param("Staircase", "Staircase function", enabled, 0)
 			b.When(staircase, 1, func(b *product.Block) {
-				b.Param(Param(ch, "StaircaseTime"), "Staircase time (s)", seconds, 60)
+				b.Param("StaircaseTime", "Staircase time (s)", seconds, 60)
 			})
 
 			b.Object(OutputSwitch(ch), "On/Off", "1.001", c|w)
 			b.Object(OutputStatus(ch), "On/Off", "1.001", c|r|t)
 		})
-	}
+	})
 
 	if err := p.Check(); err != nil {
 		panic(err)

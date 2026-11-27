@@ -41,8 +41,9 @@ type Product struct {
 	Application uint16 // application number, unique per product
 	Version     uint8  // application version, shown by ETS as major.minor of its two nibbles
 
-	pages    []*Block   // parameter pages outside channels
-	channels []*Channel // in ETS order
+	pages     []*Block   // parameter pages outside channels
+	channels  []*Channel // in ETS order
+	templates []*Template
 
 	laidOut bool
 	params  []*Param  // in the order of the description
@@ -56,6 +57,22 @@ type Channel struct {
 	Text   string
 	Number int // from 1
 	Pages  []*Block
+
+	// Template is the template the channel was made from (Channels), Index its number in it from 1.
+	Template *Template
+	Index    int
+
+	params  []*Param  // laid out, in order
+	objects []*Object // by number
+}
+
+// A Template makes channels of the same parameters and objects (Channels). The parameters of
+// each have the names given to the template with a prefix of the channel, e.g. "Ch2Function" for
+// "Function", which the generated firmware code reads as Function(2).
+type Template struct {
+	Text     string // format of the channel texts, with %d for the index
+	Prefix   string // format of the parameter name prefix, "Ch%d"
+	Channels []*Channel
 }
 
 // A Block is a parameter page, or the content of a When on a page.
@@ -63,7 +80,8 @@ type Block struct {
 	Text    string
 	product *Product
 	channel *Channel
-	items   []any // *Param, *Object, *When
+	prefix  string // of the parameter names, in a channel of a template
+	items   []any  // *Param, *Object, *When
 }
 
 // A When puts its block in use while a parameter has one of the values (an ETS choose/when).
@@ -102,6 +120,7 @@ func Number(name string, bits, min, max int) *Type {
 // most significant bit of a byte as ETS does.
 type Param struct {
 	Name    string // unique within the product
+	Local   string // the name given in a template, without the prefix of the channel
 	Text    string // label in ETS
 	Type    *Type
 	Default int
@@ -141,9 +160,31 @@ func (p *Product) Channel(text string) *Block {
 	return b
 }
 
-// Param adds a parameter.
+// Channels adds count channels made by f, which gets the index of each from 1 and its page.
+// text is the format of the channel texts, e.g. "Channel %d". The channels must have the same
+// parameters, types and objects (Check): f may use the index in texts, not to add more.
+func (p *Product) Channels(count int, text string, f func(ch int, b *Block)) *Template {
+	t := &Template{Text: text, Prefix: "Ch%d"}
+	p.templates = append(p.templates, t)
+
+	for i := 1; i <= count; i++ {
+		b := p.Channel(fmt.Sprintf(text, i))
+		b.prefix = fmt.Sprintf(t.Prefix, i)
+		b.channel.Template, b.channel.Index = t, i
+		t.Channels = append(t.Channels, b.channel)
+
+		f(i, b)
+	}
+
+	return t
+}
+
+// Param adds a parameter. In a channel of a template, its name gets the prefix of the channel.
 func (b *Block) Param(name, text string, t *Type, def int) *Param {
-	param := &Param{Name: name, Text: text, Type: t, Default: def}
+	param := &Param{Name: b.prefix + name, Text: text, Type: t, Default: def}
+	if b.prefix != "" {
+		param.Local = name
+	}
 	b.items = append(b.items, param)
 	b.product.laidOut = false
 
@@ -166,7 +207,7 @@ func (b *Block) When(param *Param, value int, f func(*Block)) {
 
 // WhenIn adds what f describes, in use while param has one of the values.
 func (b *Block) WhenIn(param *Param, values []int, f func(*Block)) {
-	w := &When{Param: param, Values: values, Block: &Block{product: b.product, channel: b.channel}}
+	w := &When{Param: param, Values: values, Block: &Block{product: b.product, channel: b.channel, prefix: b.prefix}}
 	b.items = append(b.items, w)
 	b.product.laidOut = false
 
@@ -182,8 +223,11 @@ func (b *Block) Channel() *Channel { return b.channel }
 // Pages returns the parameter pages outside channels.
 func (p *Product) Pages() []*Block { return p.pages }
 
-// Channels returns the channels.
-func (p *Product) Channels() []*Channel { return p.channels }
+// AllChannels returns the channels.
+func (p *Product) AllChannels() []*Channel { return p.channels }
+
+// Templates returns the channel templates.
+func (p *Product) Templates() []*Template { return p.templates }
 
 // Params returns the parameters in the order of the description, laid out.
 func (p *Product) Params() []*Param {
@@ -205,7 +249,7 @@ func (p *Product) Types() []*Type {
 
 // layout places the parameters in the segment and numbers the objects: in the order of the
 // description, parameters of whole bytes byte-aligned, smaller ones packed into a byte while
-// they fit.
+// they fit. Each channel starts with a new byte.
 func (p *Product) layout() {
 	if p.laidOut {
 		return
@@ -215,8 +259,8 @@ func (p *Product) layout() {
 	seen := map[*Type]bool{}
 	bit := 0
 
-	var walk func(items []any)
-	walk = func(items []any) {
+	var walk func(ch *Channel, items []any)
+	walk = func(ch *Channel, items []any) {
 		for _, it := range items {
 			switch it := it.(type) {
 			case *Param:
@@ -238,23 +282,34 @@ func (p *Product) layout() {
 				bit += size
 				p.params = append(p.params, it)
 
+				if ch != nil {
+					ch.params = append(ch.params, it)
+				}
+
 			case *Object:
 				it.Number = len(p.objects) + 1
 				p.objects = append(p.objects, it)
 
+				if ch != nil {
+					ch.objects = append(ch.objects, it)
+				}
+
 			case *When:
-				walk(it.Block.items)
+				walk(ch, it.Block.items)
 			}
 		}
 	}
 
 	for _, b := range p.pages {
-		walk(b.items)
+		walk(nil, b.items)
 	}
 
 	for _, ch := range p.channels {
+		ch.params, ch.objects = nil, nil
+		bit = (bit + 7) / 8 * 8
+
 		for _, b := range ch.Pages {
-			walk(b.items)
+			walk(ch, b.items)
 		}
 	}
 
@@ -412,6 +467,22 @@ func (p *Product) Check() error {
 
 		if _, ok := objectSizes[mainType(o.DPT)]; !ok {
 			return fmt.Errorf("%s: object %q has unsupported DPT %q", p.OrderNumber, o.Name, o.DPT)
+		}
+	}
+
+	for _, t := range p.templates {
+		first := t.Channels[0]
+
+		for _, ch := range t.Channels[1:] {
+			same := len(ch.params) == len(first.params) && len(ch.objects) == len(first.objects)
+
+			for i := 0; same && i < len(ch.params); i++ {
+				same = ch.params[i].Local == first.params[i].Local && ch.params[i].Type == first.params[i].Type
+			}
+
+			if !same {
+				return fmt.Errorf("%s: %s has other parameters or objects than %s of the same template", p.OrderNumber, ch.Text, first.Text)
+			}
 		}
 	}
 

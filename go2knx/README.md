@@ -17,7 +17,7 @@ without ETS, editing and configuring projects, and the bus tools. A module of it
 | :--- | :--- |
 | `ets/knxproj` | Reads ETS projects (.knxproj): devices, group addresses, parameters; computes what ETS downloads into System B devices (tables, parameter segments, the merged load procedure of knx_master.xml) and BIM M112 devices (absolute segments with tables and parameters, the application's load procedure), with the Dynamic section and unions; edits projects without ETS (Editor: imports product databases, adds devices, sets parameters, group addresses and links, writes unchanged files back byte for byte) |
 | `ets/product` | Describes the ETS product of a device in Go, as kScript does in Python: parameter pages, channels, parameter types, group objects and what depends on which parameter (`When`), with the memory layout and object numbers following from the description; writes the product database (the manufacturer folder of a .knxprod) and gives the firmware its group objects and parameters |
-| `products/bio` | A binary input/output module with four channels, each an input or an output |
+| `products/bio` | A binary input/output module with four channels, each an input or an output; `tkbio4` is its firmware side, generated from the description |
 | `load` | Runs load procedures (downloads, with the memory-mapped load state machines of BIM M112 and extended memory services) and compares a device with a download (Verify) |
 
 **Commands** (Linux)
@@ -248,19 +248,33 @@ OpenKNXproducer-x64.exe knxprod -o knx-demo-tp.knxprod knx-demo-tp.xml
 A product is Go code: loops make the channels, `When` what a parameter puts in use, and the
 parameters are laid out (bit fields packed) and the group objects numbered in the order of the
 description, so that the firmware, which reads its parameters by name, cannot disagree with ETS.
-From `products/bio`:
+From `products/bio`, whose channels are made from one template:
 
 ```go
-for ch := 1; ch <= Channels; ch++ {
-	b := p.Channel(fmt.Sprintf("Channel %d", ch))
-	f := b.Param(Param(ch, "Function"), "Function", function, Disabled)
+p.Channels(Channels, "Channel %d", func(ch int, b *product.Block) {
+	f := b.Param("Function", "Function", function, Disabled) // Ch1Function, Ch2Function, ...
 
 	b.When(f, Input, func(b *product.Block) {
-		b.Param(Param(ch, "Contact"), "Contact", contact, 0)
+		b.Param("Contact", "Contact", contact, 0)
 		...
 		b.Object(InputSwitch(ch), "On/Off", "1.001", c|w|t|u)
 	})
 	b.When(f, Output, func(b *product.Block) { ... })
+})
+```
+
+`knxprod -go` generates the firmware side of a product, a package that TinyGo compiles and that
+imports only package `device`: the group objects for `device.Config` with their indexes, a Go type
+for each enumeration, and a method for each parameter, by channel for a template
+(`go generate ./products/bio` writes `products/bio/tkbio4`):
+
+```go
+d, _ := device.New(identity, device.Config{Address: addr, Objects: tkbio4.Objects()})
+e, _ := ets.Attach(d, storage)
+p := tkbio4.Params{Segment: e}
+
+if p.Function(2) == tkbio4.FunctionOutput && p.Staircase(2) == tkbio4.EnabledEnabled {
+	d.Objects()[tkbio4.ObjOutputSwitch(2)].OnChange(...) // switch off after p.StaircaseTime(2) s
 }
 ```
 
@@ -280,17 +294,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File knxprod-sign.ps1 tkbio4 TKBI
 ### A simulated installation
 
 `-sim` adds devices that ETS programs from their own products: a 2-fold switch actuator with
-staircase function, a dimmer, a 4-fold push button, a room thermostat (PI or two-point) and a
-heating actuator. Heating actuators warm one of four simulated rooms, thermostats measure it; with
+staircase function, a dimmer, a 4-fold push button, a room thermostat (PI or two-point), a
+heating actuator and the binary input/output module of `products/bio`, whose application reads its
+parameters with the generated `tkbio4`, as a TinyGo firmware does. Heating actuators warm one of four simulated rooms, thermostats measure it; with
 all heaters off a room cools down to 5 °C, 2000 W keep it at 30 °C. `-speed` runs the rooms faster
 than real time (5 by default).
 
 ```sh
-go run ./cmd/knxvbus -xml vbus-xml        # TKGSA2.xml, TKGDA1.xml, TKGPB4.xml, TKGRT1.xml, TKGHA1.xml
-go run ./cmd/knxvbus -iface eth0 -sim switch,dimmer,buttons,thermostat,heater -monitor
+go run ./cmd/knxprod -master knxprojects/Quad_Plus_1.6_EIFAItR_ETS5_Cert.knxprod -o tkgsim \
+  switch dimmer buttons thermostat heater bio
+go run ./cmd/knxvbus -iface eth0 -sim switch,dimmer,buttons,thermostat,heater,bio -monitor
 ```
 
-Convert the XMLs with OpenKNXproducer on the ETS computer and import the `.knxprod` files (catalog
+Sign the folder with `knxprod-sign.ps1` on the ETS computer and import the `.knxprod` (catalog
 section "tiny-knx-go"). Every simulated device starts at 15.15.255, or at the address given as
 `dimmer@1.1.20`; program them one by one with `p N`. Parameters and group objects are those of
 `internal/vbus/products.go`; a device keeps its defaults until ETS downloads its application.
@@ -311,6 +327,8 @@ l                  devices with their state, and the room temperatures
 b 3 1              short press of button 1 of device 3
 b 3 2 long 1.5     hold button 2 for 1.5 s (dims if its function is dimming)
 t 1 17             set room 1 to 17 °C, e.g. after opening a window
+i 6 1              close or open the contact of input 1 of device 6
+i 6 1 closed       close it (open: open it)
 ```
 
 ### KNX IP Secure

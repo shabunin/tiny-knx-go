@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/shabunin/tiny-knx-go/device"
 	"github.com/shabunin/tiny-knx-go/dpt"
 	"github.com/shabunin/tiny-knx-go/go2knx/ets/product"
+	"github.com/shabunin/tiny-knx-go/go2knx/products/bio"
 	"github.com/shabunin/tiny-knx-go/link/mock"
 )
 
@@ -468,5 +470,51 @@ func TestHeaterReconfigure(t *testing.T) {
 
 	if tb.env.Rooms.Temperature(3) <= tb.env.Rooms.Temperature(1) {
 		t.Errorf("Room 3 (%.2f °C) is not warmer than room 1 (%.2f °C)", tb.env.Rooms.Temperature(3), tb.env.Rooms.Temperature(1))
+	}
+}
+
+func TestBIO(t *testing.T) {
+	tb := newTestBus(t)
+
+	p := defaults(bio.Product)
+	p.set(bio.Product, "StartupDelay", 0)
+	p.set(bio.Product, "HeartbeatEnabled", 1)
+	p.set(bio.Product, "HeartbeatPeriod", 1)
+	p.set(bio.Product, bio.Param(1, "Function"), bio.Input)
+	p.set(bio.Product, bio.Param(1, "Debounce"), 0)
+	p.set(bio.Product, bio.Param(2, "Function"), bio.Output)
+	p.set(bio.Product, bio.Param(2, "Recovery"), bio.RecoverOn)
+	p.set(bio.Product, bio.Param(2, "Staircase"), 1)
+	p.set(bio.Product, bio.Param(2, "StaircaseTime"), 1)
+
+	// Group address n+1 for object n: 1 heartbeat, 2 and 3 input 1, 8 and 9 output 2.
+	app := tb.start("bio", p, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+
+	if got, want := app.Status(), "1 input open, 2 output on, 3 disabled, 4 disabled"; got != want {
+		t.Errorf("Status after restart = %q, want %q", got, want)
+	}
+
+	tb.expect(1, dpt.DPT_1017(true), 2*time.Second)
+
+	contacts := app.(Contacts)
+	if err := contacts.SetContact(1, true); err != nil {
+		t.Fatal(err)
+	}
+
+	tb.expect(2, dpt.DPT_1001(true), time.Second)
+
+	_ = contacts.SetContact(1, false)
+	tb.expect(2, dpt.DPT_1001(false), time.Second)
+
+	// The output follows its switch object, and the staircase function switches it off.
+	tb.write(8, dpt.DPT_1001(false))
+	tb.expect(9, dpt.DPT_1001(false), time.Second)
+
+	tb.write(8, dpt.DPT_1001(true))
+	tb.expect(9, dpt.DPT_1001(true), time.Second)
+	tb.expect(9, dpt.DPT_1001(false), 3*time.Second)
+
+	if got := app.Status(); !strings.Contains(got, "2 output off") {
+		t.Errorf("Status after the staircase time = %q", got)
 	}
 }

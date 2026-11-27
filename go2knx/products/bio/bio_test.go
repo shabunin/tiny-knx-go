@@ -1,16 +1,15 @@
 package bio
 
 import (
-	"archive/zip"
 	"bytes"
-	"io/fs"
+	"math/rand"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/shabunin/tiny-knx-go/cemi"
 	"github.com/shabunin/tiny-knx-go/go2knx/ets/knxproj"
 	"github.com/shabunin/tiny-knx-go/go2knx/ets/product"
+	"github.com/shabunin/tiny-knx-go/go2knx/products/bio/tkbio4"
 )
 
 // tinytinyknx is an ETS 6.3 project with the manufacturer 0x00FA.
@@ -78,39 +77,8 @@ func (p params) ParamBytes(offset, n int) []byte {
 func knxprod(t *testing.T) []byte {
 	t.Helper()
 
-	dir := t.TempDir()
-	if err := product.WriteFiles(dir, Product); err != nil {
-		t.Fatal(err)
-	}
-
 	var b bytes.Buffer
-	z := zip.NewWriter(&b)
-
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-
-		name, _ := filepath.Rel(dir, path)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-
-		w, err := z.Create(filepath.ToSlash(name))
-		if err != nil {
-			return err
-		}
-
-		_, err = w.Write(data)
-
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := z.Close(); err != nil {
+	if err := product.WriteZip(&b, nil, Product); err != nil {
 		t.Fatal(err)
 	}
 
@@ -191,5 +159,69 @@ func TestProject(t *testing.T) {
 
 	if _, err := e.Bytes(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestGenerated checks that tkbio4 is generated from the description (go generate) and reads the
+// parameters as the product does.
+func TestGenerated(t *testing.T) {
+	var b bytes.Buffer
+	if err := Product.WriteGo(&b, "tkbio4"); err != nil {
+		t.Fatal(err)
+	}
+
+	committed, err := os.ReadFile("tkbio4/tkbio4.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(b.Bytes(), committed) {
+		t.Error("tkbio4/tkbio4.go is not generated from the description: run go generate")
+	}
+
+	if len(tkbio4.Objects()) != len(Product.GroupObjects()) || tkbio4.ProgramVersion != Product.ProgramVersion() || tkbio4.ParamSize != Product.ParamSize() {
+		t.Error("Objects, ProgramVersion or ParamSize differ")
+	}
+
+	for ch := 1; ch <= Channels; ch++ {
+		if tkbio4.ObjInputSwitch(ch) != Object(InputSwitch(ch)) || tkbio4.ObjOutputStatus(ch) != Object(OutputStatus(ch)) {
+			t.Errorf("Objects of channel %d", ch)
+		}
+	}
+
+	r := rand.New(rand.NewSource(1))
+
+	for i := 0; i < 100; i++ {
+		segment := make(params, Product.ParamSize())
+		r.Read(segment)
+
+		g := tkbio4.Params{Segment: segment}
+		got := map[string]int{"StartupDelay": g.StartupDelay(), "HeartbeatEnabled": int(g.HeartbeatEnabled()), "HeartbeatPeriod": g.HeartbeatPeriod()}
+
+		for ch := 1; ch <= Channels; ch++ {
+			for name, v := range map[string]int{
+				"Function": int(g.Function(ch)), "Contact": int(g.Contact(ch)), "Closing": int(g.Closing(ch)),
+				"Opening": int(g.Opening(ch)), "Debounce": g.Debounce(ch), "Cyclic": int(g.Cyclic(ch)), "Cycle": g.Cycle(ch),
+				"Relay": int(g.Relay(ch)), "Recovery": int(g.Recovery(ch)), "Staircase": int(g.Staircase(ch)),
+				"StaircaseTime": g.StaircaseTime(ch),
+			} {
+				got[Param(ch, name)] = v
+			}
+		}
+
+		if len(got) != len(Product.Params()) {
+			t.Fatalf("%d parameters read, the product has %d", len(got), len(Product.Params()))
+		}
+
+		for name, v := range got {
+			if want := Product.Value(segment, name); v != want {
+				t.Fatalf("%s = %d, the product reads %d from % x", name, v, want, segment)
+			}
+		}
+	}
+
+	// Without a download, the defaults.
+	if g := (tkbio4.Params{Segment: params(nil)}); g.Debounce(2) != 30 || g.Closing(4) != tkbio4.ActionOn {
+		t.Error("Defaults")
 	}
 }

@@ -1,5 +1,6 @@
 // Package vbus simulates a small installation for knxvbus: a switch actuator, a dimmer, push
-// buttons, a thermostat and a heating actuator, all programmable by ETS, and the rooms whose
+// buttons, a thermostat, a heating actuator and a binary input/output module, all programmable
+// by ETS, and the rooms whose
 // temperature the heating changes and the thermostats measure.
 package vbus
 
@@ -8,6 +9,7 @@ import (
 
 	"github.com/shabunin/tiny-knx-go/device"
 	"github.com/shabunin/tiny-knx-go/go2knx/ets/product"
+	"github.com/shabunin/tiny-knx-go/go2knx/products/bio"
 )
 
 const (
@@ -143,4 +145,5 @@ var Products = map[string]*product.Product{
 	"buttons":    Buttons,
 	"thermostat": Thermostat,
 	"heater":     Heater,
+	"bio":        bio.Product,
 }

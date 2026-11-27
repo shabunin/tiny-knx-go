@@ -3,6 +3,12 @@ package product
 import (
 	"bytes"
 	"encoding/xml"
+	"fmt"
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"io"
 	"os"
 	"path/filepath"
@@ -265,5 +271,59 @@ func TestWriteFiles(t *testing.T) {
 				t.Errorf("%s: %d %s elements, want %d", name, len(el[element]), element, n)
 			}
 		}
+	}
+}
+
+// TestWriteGo type-checks the generated code of a product with a channel and one with a template.
+func TestWriteGo(t *testing.T) {
+	templated := &Product{Name: "Templated", OrderNumber: "TEST3", Application: 0x7a03, Version: 0x10}
+	g := templated.Block("General")
+	g.Param("Version2", "A name the generated code has too", Number("Count", 8, 0, 255), 0)
+	level := Number("Level", 4, 0, 15)
+	templated.Channels(3, "Output %d", func(ch int, b *Block) {
+		on := b.Param("Mode", "Mode", onOff, 0)
+		b.When(on, 1, func(b *Block) {
+			b.Param("Level", "Level", level, 9)
+			b.Object(fmt.Sprintf("Output %d: Value", ch), "Value", "5.001", device.FlagCommunicate)
+		})
+		b.Object(fmt.Sprintf("Output %d: Switch", ch), "On/Off", "1.001", device.FlagCommunicate|device.FlagWrite)
+	})
+
+	for _, p := range []*Product{testProduct(), templated} {
+		var b bytes.Buffer
+		if err := p.WriteGo(&b, "generated"); err != nil {
+			t.Fatal(err)
+		}
+
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "generated.go", b.Bytes(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+		if _, err := conf.Check("generated", fset, []*ast.File{f}, nil); err != nil {
+			t.Errorf("%s: %v\n%s", p.OrderNumber, err, b.Bytes())
+		}
+	}
+
+	if !strings.Contains(func() string {
+		var b bytes.Buffer
+		_ = templated.WriteGo(&b, "generated")
+		return b.String()
+	}(), "func ObjOutputValue(ch int) int") {
+		t.Error("No ObjOutputValue")
+	}
+
+	// A channel of a template that differs from the others.
+	odd := &Product{Name: "Odd", OrderNumber: "TEST4", Application: 0x7a04, Version: 0x10}
+	odd.Channels(2, "Channel %d", func(ch int, b *Block) {
+		if ch == 2 {
+			b.Param("Extra", "Extra", onOff, 0)
+		}
+	})
+
+	if err := odd.Check(); err == nil {
+		t.Error("Channels of a template that differ")
 	}
 }

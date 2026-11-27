@@ -559,15 +559,13 @@ func (d *Device) parameters(a *Application, u *usage, segs map[string][]byte) ([
 			continue
 		}
 
-		// With DownloadInvisibleParameters="Background", a parameter that the Dynamic section shows,
-		// but not with these values, is not written: the segment keeps its data (background) there,
-		// as ETS 6.3 downloaded a QUAD Plus 1.6 (the parameters of the unused functions of an input,
-		// in its MemoryExtWrites). Parameters it never shows (internal ones) are written. Without
-		// the option all are written with their values (what ETS does then is not known; Ekinex
-		// EK-CG2-TP, whose segment data is not its defaults, works so).
-		background := st.Options.DownloadInvisibleParameters == "Background"
-
-		if p.Memory != nil && (!background || inUse[p.ID] || !referenced[p.ID]) {
+		// A parameter that the Dynamic section shows, but not with these values, is not written:
+		// the segment keeps its data (or its fill) there. ETS 6.3 downloaded so a QUAD Plus 1.6
+		// with DownloadInvisibleParameters="Background" (the parameters of the unused functions of
+		// an input, in its MemoryExtWrites) and the TKBIO4 of products/bio without the option (its
+		// default DefaultValue): the hidden parameters stayed 0, the Fill of the segment, not their
+		// defaults. Parameters it never shows (internal ones) are written.
+		if p.Memory != nil && (inUse[p.ID] || !referenced[p.ID]) {
 			if err := write(p, p.Memory, 0); err != nil {
 				return nil, err
 			}

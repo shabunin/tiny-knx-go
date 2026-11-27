@@ -530,6 +530,33 @@ func commands(hosted []*hostedDevice, rooms *vbus.Rooms) {
 				fmt.Println(err)
 			}
 
+		case "i":
+			h := lookup(fields[1])
+			if h == nil {
+				continue
+			}
+
+			contacts, ok := h.app.(vbus.Contacts)
+			if !ok {
+				fmt.Println("Not a binary input")
+				continue
+			}
+
+			ch, _ := strconv.Atoi(fields[2])
+			if ch < 1 || ch > 4 {
+				fmt.Println("Usage: i N K [closed|open]")
+				continue
+			}
+
+			closed := !contacts.Contact(ch)
+			if fields[3] != "" {
+				closed = fields[3] == "closed"
+			}
+
+			if err := contacts.SetContact(ch, closed); err != nil {
+				fmt.Println(err)
+			}
+
 		case "t":
 			room, _ := strconv.Atoi(fields[1])
 			temp, err := strconv.ParseFloat(fields[2], 64)
@@ -542,7 +569,8 @@ func commands(hosted []*hostedDevice, rooms *vbus.Rooms) {
 
 		default:
 			fmt.Println("Commands: l (list devices), p N [on|off] (programming mode of device N),")
-			fmt.Println("  b N K [long [SECS]] (press button K of push button N), t ROOM TEMP (set a room temperature)")
+			fmt.Println("  b N K [long [SECS]] (press button K of push button N), t ROOM TEMP (set a room temperature),")
+			fmt.Println("  i N K [closed|open] (close, open or toggle the contact of input K of device N)")
 		}
 	}
 

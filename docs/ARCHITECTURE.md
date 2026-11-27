@@ -124,9 +124,11 @@ object table is ignored.
    pages, channels, parameter types, group objects and `When` dependencies, with the memory layout
    and object numbers following from the description. It writes the product database, which
    `cmd/knxprod/knxprod-sign.ps1` signs with the installed ETS into a .knxprod that ETS 6.3
-   imports, and gives the firmware its group objects and parameters (`products/bio`: a 4-channel
-   binary input/output module). `knxvbus -sim` hosts a small installation built on it (`internal/vbus`:
-   switch, dimmer, push buttons, thermostat, heating actuator, and rooms that the heating warms).
+   imports, and generates the firmware side as a Go package that TinyGo compiles: group objects,
+   enumerations and typed parameter getters, by channel for a channel template (`products/bio`, a
+   4-channel binary input/output module, and its generated `tkbio4`). `knxvbus -sim` hosts a
+   small installation built on it (`internal/vbus`: switch, dimmer, push buttons, thermostat,
+   heating actuator, the binary I/O module, and rooms that the heating warms).
 9. ✅ BAOS mode: `baos` (ObjectServer protocol 1.x and 2.x: server items, datapoint descriptions,
    values, commands, parameters, indications; version detection and switching from link layer
    mode), `knxmon -baos`. `link/ft12` restores the module's mode on `Close`. Tested with a kBerry
@@ -288,8 +290,11 @@ object table is ignored.
     the program version on the device first (writing the code, for another application, is not
     supported); (2) with DownloadInvisibleParameters="Background", parameters that the Dynamic
     section shows but not with these values keep the segment's data (the unused sensor function
-    of input 1: 588 bytes), internal ones are written; without the option all are written as
-    before (unknown for ETS); (3) a group object in use without a group address has no
+    of input 1: 588 bytes), internal ones are written. ETS 6.3 downloaded the TKBIO4 of
+    `products/bio` (no option, the schema's default DefaultValue) in the same way: the hidden
+    parameters stayed 0, the Fill of its relative segment, not their defaults; so the rule now
+    holds for every application (it was only for "Background" before, and the Ekinex verified
+    equal with all written: whether ETS or knxprog wrote it last is not known); (3) a group object in use without a group address has no
     communication flag (the input lock, 1300 for 1700). `-verify` of 1.4.5 then gave the
     device equal (2758 bytes with MemoryExtRead, 58 s), the kBerry and Ekinex still equal, and
     the heartbeat on 1/1/1 every 30 s reaches kBerry datapoint 13. Verify compares a segment

@@ -10,7 +10,10 @@
 //	powershell -NoProfile -ExecutionPolicy Bypass -File knxprod-sign.ps1 tkbio4 TKBIO4.knxprod
 //
 // -zip packs the folder unsigned, which knxedit -import takes (ETS does not), and -xml writes one
-// product as one file for OpenKNXproducer.
+// product as one file for OpenKNXproducer. -go writes the firmware side of a product as a Go
+// package that TinyGo compiles (ets/product WriteGo):
+//
+//	knxprod -go products/bio/tkbio4/tkbio4.go bio
 package main
 
 import (
@@ -20,7 +23,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -30,12 +32,11 @@ import (
 	"github.com/shabunin/tiny-knx-go/go2knx/ets/product"
 	"github.com/shabunin/tiny-knx-go/go2knx/internal/logo"
 	"github.com/shabunin/tiny-knx-go/go2knx/internal/vbus"
-	"github.com/shabunin/tiny-knx-go/go2knx/products/bio"
 )
 
-// products are the products knxprod knows, by name.
+// products are the products knxprod knows, by name: those of knxvbus -sim, bio among them.
 func products() map[string]*product.Product {
-	m := map[string]*product.Product{"bio": bio.Product}
+	m := map[string]*product.Product{}
 	for name, p := range vbus.Products {
 		m[name] = p
 	}
@@ -48,6 +49,7 @@ func main() {
 	master := flag.String("master", "", "an ETS project (.knxproj), product database (.knxprod) or knx_master.xml to take knx_master.xml from")
 	zipName := flag.String("zip", "", "also pack the folder into this file, unsigned")
 	xmlName := flag.String("xml", "", "write the one product as one XML file instead, for OpenKNXproducer")
+	goName := flag.String("go", "", "write the firmware side of the one product as Go code to this file instead, its package named after the folder")
 	flag.Usage = func() {
 		names := make([]string, 0)
 		for name := range products() {
@@ -77,6 +79,34 @@ func main() {
 		list = append(list, p)
 	}
 
+	if *goName != "" {
+		if len(list) != 1 {
+			log.Fatal("-go writes one product")
+		}
+
+		abs, err := filepath.Abs(*goName)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		var b bytes.Buffer
+		if err := list[0].WriteGo(&b, filepath.Base(filepath.Dir(abs))); err != nil {
+			log.Fatal(err)
+		}
+
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			log.Fatal(err)
+		}
+
+		if err := os.WriteFile(abs, b.Bytes(), 0o644); err != nil {
+			log.Fatal(err)
+		}
+
+		log.Printf("Wrote %s", *goName)
+
+		return
+	}
+
 	if *xmlName != "" {
 		if len(list) != 1 {
 			log.Fatal("-xml writes one product")
@@ -98,6 +128,8 @@ func main() {
 		log.Fatal(err)
 	}
 
+	var masterData []byte
+
 	if *master != "" {
 		data, err := readMaster(*master)
 		if err != nil {
@@ -112,6 +144,8 @@ func main() {
 		if err := os.WriteFile(filepath.Join(*out, "knx_master.xml"), data, 0o644); err != nil {
 			log.Fatal(err)
 		}
+
+		masterData = data
 	} else {
 		log.Print("No -master: the folder has no knx_master.xml, which signing needs")
 	}
@@ -122,7 +156,12 @@ func main() {
 	}
 
 	if *zipName != "" {
-		if err := pack(*out, *zipName); err != nil {
+		var b bytes.Buffer
+		if err := product.WriteZip(&b, masterData, list...); err != nil {
+			log.Fatal(err)
+		}
+
+		if err := os.WriteFile(*zipName, b.Bytes(), 0o644); err != nil {
 			log.Fatal(err)
 		}
 	}
@@ -155,44 +194,4 @@ func readMaster(name string) ([]byte, error) {
 	}
 
 	return nil, errors.New(name + " has no knx_master.xml")
-}
-
-// pack writes the files of dir into a zip archive.
-func pack(dir, name string) error {
-	var b bytes.Buffer
-	z := zip.NewWriter(&b)
-
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-
-		w, err := z.Create(filepath.ToSlash(rel))
-		if err != nil {
-			return err
-		}
-
-		_, err = w.Write(data)
-
-		return err
-	})
-	if err != nil {
-		return err
-	}
-
-	if err := z.Close(); err != nil {
-		return err
-	}
-
-	return os.WriteFile(name, b.Bytes(), 0o644)
 }

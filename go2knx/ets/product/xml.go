@@ -1,6 +1,7 @@
 package product
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/xml"
 	"fmt"
@@ -75,39 +76,97 @@ func (p *Product) WriteXML(w io.Writer) error {
 // M-00FA/Hardware.xml and a file for each application program, named by its ID. knxprod-sign.ps1
 // signs it with the installed ETS and packs it with knx_master.xml.
 func WriteFiles(dir string, products ...*Product) error {
-	folder := filepath.Join(dir, fmt.Sprintf("M-%04X", Manufacturer))
-	if err := os.MkdirAll(folder, 0o755); err != nil {
+	files, err := databaseFiles(products)
+	if err != nil {
 		return err
 	}
 
-	hardware := elem("Hardware")
-
-	for _, p := range products {
-		if err := p.Check(); err != nil {
+	for _, f := range files {
+		name := filepath.Join(dir, filepath.FromSlash(f.name))
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 			return err
 		}
 
-		if err := writeFile(filepath.Join(folder, p.AppID()+".xml"), manufacturer(elem("ApplicationPrograms").add(p.application()))); err != nil {
+		if err := os.WriteFile(name, f.data, 0o644); err != nil {
 			return err
+		}
+	}
+
+	return nil
+}
+
+// WriteZip writes the product database unsigned, with master as knx_master.xml (if not nil):
+// what knxproj.Editor imports, which does not check signatures. ETS needs it signed.
+func WriteZip(w io.Writer, master []byte, products ...*Product) error {
+	files, err := databaseFiles(products)
+	if err != nil {
+		return err
+	}
+
+	if master != nil {
+		files = append([]file{{"knx_master.xml", master}}, files...)
+	}
+
+	z := zip.NewWriter(w)
+
+	for _, f := range files {
+		fw, err := z.Create(f.name)
+		if err != nil {
+			return err
+		}
+
+		if _, err := fw.Write(f.data); err != nil {
+			return err
+		}
+	}
+
+	return z.Close()
+}
+
+type file struct {
+	name string // with slashes
+	data []byte
+}
+
+// databaseFiles returns the files of the manufacturer folder.
+func databaseFiles(products []*Product) ([]file, error) {
+	folder := fmt.Sprintf("M-%04X/", Manufacturer)
+	hardware := elem("Hardware")
+
+	var files []file
+
+	add := func(name string, m *element) error {
+		var b bytes.Buffer
+		if err := writeDoc(&b, m); err != nil {
+			return err
+		}
+
+		files = append(files, file{folder + name, b.Bytes()})
+
+		return nil
+	}
+
+	for _, p := range products {
+		if err := p.Check(); err != nil {
+			return nil, err
+		}
+
+		if err := add(p.AppID()+".xml", manufacturer(elem("ApplicationPrograms").add(p.application()))); err != nil {
+			return nil, err
 		}
 
 		hardware.add(p.hardware())
 	}
 
-	if err := writeFile(filepath.Join(folder, "Hardware.xml"), manufacturer(hardware)); err != nil {
-		return err
+	if err := add("Hardware.xml", manufacturer(hardware)); err != nil {
+		return nil, err
 	}
 
-	return writeFile(filepath.Join(folder, "Catalog.xml"), manufacturer(catalog(products...)))
-}
-
-func writeFile(name string, m *element) error {
-	var b bytes.Buffer
-	if err := writeDoc(&b, m); err != nil {
-		return err
+	if err := add("Catalog.xml", manufacturer(catalog(products...))); err != nil {
+		return nil, err
 	}
 
-	return os.WriteFile(name, b.Bytes(), 0o644)
+	return files, nil
 }
 
 func writeDoc(w io.Writer, m *element) error {
