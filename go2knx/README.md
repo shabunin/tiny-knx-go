@@ -17,7 +17,8 @@ without ETS, editing and configuring projects, and the bus tools. A module of it
 | :--- | :--- |
 | `ets/knxproj` | Reads ETS projects (.knxproj): devices, group addresses, parameters; computes what ETS downloads into System B devices (tables, parameter segments, the merged load procedure of knx_master.xml) and BIM M112 devices (absolute segments with tables and parameters, the application's load procedure), with the Dynamic section and unions; edits projects without ETS (Editor: imports product databases, adds devices, sets parameters, group addresses and links, writes unchanged files back byte for byte) |
 | `ets/product` | Describes the ETS product of a device in Go, as kScript does in Python: parameter pages, channels, parameter types, group objects and what depends on which parameter (`When`), with the memory layout and object numbers following from the description; writes the product database (the manufacturer folder of a .knxprod) and gives the firmware its group objects and parameters |
-| `products/bio` | A binary input/output module with four channels, each an input or an output; `tkbio4` is its firmware side, generated from the description |
+| `ets/product/script` | Describes products in Starlark, as kScript does in Python, with the builder of `ets/product` |
+| `products/bio` | A binary input/output module with four channels, each an input or an output, described in `bio.star`; `tkbio4` is its firmware side, generated from the description |
 | `load` | Runs load procedures (downloads, with the memory-mapped load state machines of BIM M112 and extended memory services) and compares a device with a download (Verify) |
 
 **Commands** (Linux)
@@ -29,7 +30,7 @@ without ETS, editing and configuring projects, and the bus tools. A module of it
 | `cmd/baosctl` | REPL for the JSON datapoints of knxgw, a port of dobaos.tool, with history, line editing and completion |
 | `cmd/knxprog` | Programs devices from an ETS project without ETS: assigns individual addresses (`-part ia` only that) and downloads applications, parameters and group addresses (full or partial) of System B devices and, experimentally, BIM M112 devices (0701), over any medium of knxgw; `-verify` compares a device with the project without writing |
 | `cmd/knxedit` | Edits ETS projects without ETS: imports a product database (.knxprod) as ETS converts it, adds a device by order number, with its serial number, sets parameters as the Parameters window (dynamic section, Assigns), adds group ranges and group addresses, links group objects; `-describe` prints a device's parameters and objects; `knxproj-sign.ps1` signs the result on Windows with the installed ETS's signing library |
-| `cmd/knxprod` | Writes the product database of the products described in Go; `knxprod-sign.ps1` signs it on Windows with the installed ETS's signing library and packs the .knxprod that ETS imports |
+| `cmd/knxprod` | Writes the product database of products described in Starlark (`.star`) or Go, and their firmware side as Go code (`-go`); `knxprod-sign.ps1` signs it on Windows with the installed ETS's signing library and packs the .knxprod that ETS imports |
 | `cmd/knxvbus` | Virtual KNX line with devices, served as a KNXnet/IP interface that ETS finds and tunnels to; simulated switch, dimmer, push buttons, thermostat and heating |
 
 **Internal**, shared by the commands
@@ -245,28 +246,38 @@ OpenKNXproducer-x64.exe knxprod -o knx-demo-tp.knxprod knx-demo-tp.xml
 
 ### Product databases
 
-A product is Go code: loops make the channels, `When` what a parameter puts in use, and the
-parameters are laid out (bit fields packed) and the group objects numbered in the order of the
-description, so that the firmware, which reads its parameters by name, cannot disagree with ETS.
-From `products/bio`, whose channels are made from one template:
+A product is a Starlark script (Python-like, `ets/product/script`) or Go code (`ets/product`),
+the same builder either way: loops make the channels, `when` what a parameter puts in use, and
+the parameters are laid out (bit fields packed) and the group objects numbered in the order of
+the description, so that the firmware, which reads its parameters by name, cannot disagree with
+ETS. A mistake shows where it is, with the traceback of the script. From
+`products/bio/bio.star`, whose channels are made from one template:
 
-```go
-p.Channels(Channels, "Channel %d", func(ch int, b *product.Block) {
-	f := b.Param("Function", "Function", function, Disabled) // Ch1Function, Ch2Function, ...
+```python
+p = product(name = "Binary input/output 4-fold", order_number = "TKBIO4", application = 0x7406, version = 0x10)
+function = enum("Function", 2, [(DISABLED, "Disabled"), (INPUT, "Input"), (OUTPUT, "Output")])
 
-	b.When(f, Input, func(b *product.Block) {
-		b.Param("Contact", "Contact", contact, 0)
-		...
-		b.Object(InputSwitch(ch), "On/Off", "1.001", c|w|t|u)
-	})
-	b.When(f, Output, func(b *product.Block) { ... })
-})
+def channel(ch, b):
+    f = b.param("Function", "Function", function, DISABLED)   # Ch1Function, Ch2Function, ...
+
+    def as_input(b):
+        b.param("Contact", "Contact", contact, 0)
+        ...
+        b.object("Input %d: Switch" % ch, "On/Off", "1.001", "CWTU")
+
+    b.when(f, INPUT, as_input)
+    b.when(f, OUTPUT, as_output)
+
+p.channels(CHANNELS, "Channel %d", channel)
 ```
+
+`load("types.star", "enabled")` shares types between scripts. A Go program embeds its script
+(`script.MustLoad`), as `products/bio` does.
 
 `knxprod -go` generates the firmware side of a product, a package that TinyGo compiles and that
 imports only package `device`: the group objects for `device.Config` with their indexes, a Go type
 for each enumeration, and a method for each parameter, by channel for a template
-(`go generate ./products/bio` writes `products/bio/tkbio4`):
+(`go generate ./products/bio` writes `products/bio/tkbio4` from `bio.star`):
 
 ```go
 d, _ := device.New(identity, device.Config{Address: addr, Objects: tkbio4.Objects()})
@@ -285,7 +296,7 @@ fingerprint, M-00FA_A-7406-10-0000 becomes M-00FA_A-7406-10-6663), signs the har
 catalog and signs the folder, as the converter of ETS does:
 
 ```sh
-go run ./cmd/knxprod -master knxprojects/Quad_Plus_1.6_EIFAItR_ETS5_Cert.knxprod -o tkbio4 bio
+go run ./cmd/knxprod -master knxprojects/Quad_Plus_1.6_EIFAItR_ETS5_Cert.knxprod -o tkbio4 products/bio/bio.star
 powershell -NoProfile -ExecutionPolicy Bypass -File knxprod-sign.ps1 tkbio4 TKBIO4.knxprod
 ```
 

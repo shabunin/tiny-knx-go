@@ -417,8 +417,8 @@ func (p *Product) Check() error {
 	typeNames := map[string]*Type{}
 
 	for _, t := range p.types {
-		if !alphanumeric(t.Name) {
-			return fmt.Errorf("%s: type name %q must be letters and digits", p.OrderNumber, t.Name)
+		if err := t.Check(); err != nil {
+			return fmt.Errorf("%s: %w", p.OrderNumber, err)
 		}
 
 		if other, ok := typeNames[t.Name]; ok && other != t {
@@ -426,20 +426,6 @@ func (p *Product) Check() error {
 		}
 
 		typeNames[t.Name] = t
-
-		if t.Bits < 1 || t.Bits > 32 || t.Bits > 8 && t.Bits%8 != 0 {
-			return fmt.Errorf("%s: type %q has %d bits", p.OrderNumber, t.Name, t.Bits)
-		}
-
-		for _, o := range t.Options {
-			if o.Value < 0 || t.Bits < 32 && o.Value >= 1<<t.Bits {
-				return fmt.Errorf("%s: option %d of type %q does not fit %d bits", p.OrderNumber, o.Value, t.Name, t.Bits)
-			}
-		}
-
-		if len(t.Options) == 0 && (t.Min < 0 || t.Max < t.Min || t.Bits < 32 && t.Max >= 1<<t.Bits) {
-			return fmt.Errorf("%s: type %q: range %d to %d in %d bits", p.OrderNumber, t.Name, t.Min, t.Max, t.Bits)
-		}
 	}
 
 	for _, param := range p.params {
@@ -533,6 +519,33 @@ func (p *Product) Check() error {
 
 	return nil
 }
+
+// Check reports a mistake in a type: a name that is not letters and digits, a size ETS does not
+// have, options or a range that do not fit it.
+func (t *Type) Check() error {
+	if !alphanumeric(t.Name) {
+		return fmt.Errorf("type name %q must be letters and digits", t.Name)
+	}
+
+	if t.Bits < 1 || t.Bits > 32 || t.Bits > 8 && t.Bits%8 != 0 {
+		return fmt.Errorf("type %q has %d bits: 1 to 8, 16, 24 or 32", t.Name, t.Bits)
+	}
+
+	for _, o := range t.Options {
+		if o.Value < 0 || t.Bits < 32 && o.Value >= 1<<t.Bits {
+			return fmt.Errorf("option %d of type %q does not fit %d bits", o.Value, t.Name, t.Bits)
+		}
+	}
+
+	if len(t.Options) == 0 && (t.Min < 0 || t.Max < t.Min || t.Bits < 32 && t.Max >= 1<<t.Bits) {
+		return fmt.Errorf("type %q: range %d to %d in %d bits", t.Name, t.Min, t.Max, t.Bits)
+	}
+
+	return nil
+}
+
+// Allows reports whether v is a value of the type: one of its options, or in its range.
+func (t *Type) Allows(v int) bool { return t.allows(v) }
 
 func (t *Type) allows(v int) bool {
 	if len(t.Options) == 0 {

@@ -1,5 +1,7 @@
-// Package bio describes a binary input/output module with four channels, each one an input (a
-// contact that switches) or an output (a relay that is switched), chosen in ETS.
+// Package bio is a binary input/output module with four channels, each one an input (a contact
+// that switches) or an output (a relay that is switched), chosen in ETS. bio.star describes it in
+// Starlark (package ets/product/script); this package gives Go programs the product and the names
+// of its parameters and objects, and tkbio4 is its firmware side, generated from the description.
 //
 // An input sends on closing and on opening what its parameters say (on, off, toggle), after a
 // debounce time, optionally its state cyclically, and can be locked. An output follows its switch
@@ -7,16 +9,16 @@
 // switch itself off after a staircase time. The module can send a heartbeat.
 package bio
 
-//go:generate go run ../../cmd/knxprod -go tkbio4/tkbio4.go bio
+//go:generate go run ../../cmd/knxprod -go tkbio4/tkbio4.go bio.star
 
 import (
+	_ "embed"
 	"fmt"
 
-	"github.com/shabunin/tiny-knx-go/device"
-	"github.com/shabunin/tiny-knx-go/go2knx/ets/product"
+	"github.com/shabunin/tiny-knx-go/go2knx/ets/product/script"
 )
 
-// Channels is the number of channels.
+// Channels is the number of channels (CHANNELS of bio.star, as are the constants below).
 const Channels = 4
 
 // Functions of a channel (parameter Function).
@@ -56,86 +58,11 @@ func OutputStatus(ch int) string { return fmt.Sprintf("Output %d: Status", ch) }
 // Heartbeat is the name of the heartbeat object.
 const Heartbeat = "Heartbeat"
 
-const (
-	c = device.FlagCommunicate
-	r = device.FlagRead
-	w = device.FlagWrite
-	t = device.FlagTransmit
-	u = device.FlagUpdate
-)
+//go:embed bio.star
+var description string
 
-// Product is the module.
-var Product = describe()
-
-func describe() *product.Product {
-	p := &product.Product{Name: "Binary input/output 4-fold", OrderNumber: "TKBIO4", Application: 0x7406, Version: 0x10}
-
-	enabled := product.Enum("Enabled", 1, product.Option{Value: 0, Text: "Disabled"}, product.Option{Value: 1, Text: "Enabled"})
-	seconds := product.Number("Seconds", 16, 1, 65535)
-	debounce := product.Number("Debounce", 16, 0, 1000)
-
-	function := product.Enum("Function", 2,
-		product.Option{Value: Disabled, Text: "Disabled"},
-		product.Option{Value: Input, Text: "Input"},
-		product.Option{Value: Output, Text: "Output"})
-	contact := product.Enum("Contact", 1,
-		product.Option{Value: 0, Text: "Normally open"},
-		product.Option{Value: 1, Text: "Normally closed"})
-	action := product.Enum("Action", 2,
-		product.Option{Value: Nothing, Text: "Nothing"},
-		product.Option{Value: On, Text: "On"},
-		product.Option{Value: Off, Text: "Off"},
-		product.Option{Value: Toggle, Text: "Toggle"})
-	recovery := product.Enum("Recovery", 2,
-		product.Option{Value: RecoverOff, Text: "Off"},
-		product.Option{Value: RecoverOn, Text: "On"},
-		product.Option{Value: RecoverLast, Text: "As before"})
-
-	g := p.Block("General")
-	g.Param("StartupDelay", "Startup delay (s)", product.Number("Delay", 8, 0, 60), 2)
-	heartbeat := g.Param("HeartbeatEnabled", "Heartbeat", enabled, 0)
-	g.When(heartbeat, 1, func(b *product.Block) {
-		b.Param("HeartbeatPeriod", "Heartbeat period (s)", seconds, 60)
-		b.Object(Heartbeat, "Trigger", "1.017", c|t)
-	})
-
-	p.Channels(Channels, "Channel %d", func(ch int, b *product.Block) {
-		f := b.Param("Function", "Function", function, Disabled)
-
-		b.When(f, Input, func(b *product.Block) {
-			b.Param("Contact", "Contact", contact, 0)
-			b.Param("Closing", "On closing", action, On)
-			b.Param("Opening", "On opening", action, Off)
-			b.Param("Debounce", "Debounce time (ms)", debounce, 30)
-			cyclic := b.Param("Cyclic", "Send the state cyclically", enabled, 0)
-			b.When(cyclic, 1, func(b *product.Block) {
-				b.Param("Cycle", "Cycle time (s)", seconds, 300)
-			})
-
-			// Status telegrams of the switched devices update the object, so that toggling follows them.
-			b.Object(InputSwitch(ch), "On/Off", "1.001", c|w|t|u)
-			b.Object(InputLock(ch), "Lock", "1.003", c|w)
-		})
-
-		b.When(f, Output, func(b *product.Block) {
-			b.Param("Relay", "Relay", contact, 0)
-			b.Param("Recovery", "State after bus voltage recovery", recovery, RecoverOff)
-			staircase := b.Param("Staircase", "Staircase function", enabled, 0)
-			b.When(staircase, 1, func(b *product.Block) {
-				b.Param("StaircaseTime", "Staircase time (s)", seconds, 60)
-			})
-
-			b.Object(OutputSwitch(ch), "On/Off", "1.001", c|w)
-			b.Object(OutputStatus(ch), "On/Off", "1.001", c|r|t)
-		})
-	})
-
-	if err := p.Check(); err != nil {
-		panic(err)
-	}
-
-	return p
-}
+// Product is the module, described in bio.star.
+var Product = script.MustLoad("bio.star", description)
 
 // Object returns the index (number - 1) of the named group object.
 func Object(name string) int {

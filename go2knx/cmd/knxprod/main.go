@@ -1,19 +1,20 @@
 //go:build !tinygo
 
-// Command knxprod writes the product database (.knxprod) of products described with package
-// ets/product: the manufacturer folder M-00FA with the catalog, the hardware and the application
-// programs, and knx_master.xml taken from a product database or project of the same schema
-// (project/20, as the product databases for ETS 5.7 and 6.0 have it). On Windows with ETS installed,
-// knxprod-sign.ps1 signs the folder and packs the .knxprod that ETS imports:
+// Command knxprod writes the product database (.knxprod) of products described in Starlark
+// scripts (.star, package ets/product/script) or in Go (the products of knxvbus -sim, by name):
+// the manufacturer folder M-00FA with the catalog, the hardware and the application programs, and
+// knx_master.xml taken from a product database or project of the same schema (project/20, as the
+// product databases for ETS 5.7 and 6.0 have it). On Windows with ETS installed, knxprod-sign.ps1
+// signs the folder and packs the .knxprod that ETS imports:
 //
-//	knxprod -master Quad_Plus_1.6_EIFAItR_ETS5_Cert.knxprod -o tkbio4 bio
+//	knxprod -master Quad_Plus_1.6_EIFAItR_ETS5_Cert.knxprod -o tkbio4 products/bio/bio.star
 //	powershell -NoProfile -ExecutionPolicy Bypass -File knxprod-sign.ps1 tkbio4 TKBIO4.knxprod
 //
 // -zip packs the folder unsigned, which knxedit -import takes (ETS does not), and -xml writes one
 // product as one file for OpenKNXproducer. -go writes the firmware side of a product as a Go
-// package that TinyGo compiles (ets/product WriteGo):
+// package that TinyGo compiles (ets/product WriteGo), named after its folder:
 //
-//	knxprod -go products/bio/tkbio4/tkbio4.go bio
+//	knxprod -go products/bio/tkbio4/tkbio4.go products/bio/bio.star
 package main
 
 import (
@@ -30,6 +31,7 @@ import (
 	"strings"
 
 	"github.com/shabunin/tiny-knx-go/go2knx/ets/product"
+	"github.com/shabunin/tiny-knx-go/go2knx/ets/product/script"
 	"github.com/shabunin/tiny-knx-go/go2knx/internal/logo"
 	"github.com/shabunin/tiny-knx-go/go2knx/internal/vbus"
 )
@@ -57,7 +59,7 @@ func main() {
 		}
 
 		sort.Strings(names)
-		fmt.Fprintf(flag.CommandLine.Output(), "Usage: knxprod [options] PRODUCT...\n\nProducts: %s\n\nOptions:\n", strings.Join(names, ", "))
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage: knxprod [options] PRODUCT|SCRIPT.star...\n\nProducts: %s\n\nOptions:\n", strings.Join(names, ", "))
 		flag.PrintDefaults()
 	}
 	logo.Print()
@@ -71,6 +73,17 @@ func main() {
 	var list []*product.Product
 
 	for _, name := range flag.Args() {
+		if strings.HasSuffix(name, ".star") {
+			ps, err := script.LoadFile(name)
+			if err != nil {
+				log.Fatal(err)
+			}
+
+			list = append(list, ps...)
+
+			continue
+		}
+
 		p, ok := products()[name]
 		if !ok {
 			log.Fatalf("Unknown product %q", name)

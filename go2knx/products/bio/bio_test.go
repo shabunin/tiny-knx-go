@@ -2,8 +2,11 @@ package bio
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/shabunin/tiny-knx-go/cemi"
@@ -223,5 +226,25 @@ func TestGenerated(t *testing.T) {
 	// Without a download, the defaults.
 	if g := (tkbio4.Params{Segment: params(nil)}); g.Debounce(2) != 30 || g.Closing(4) != tkbio4.ActionOn {
 		t.Error("Defaults")
+	}
+}
+
+// TestApplication guards the application program that ETS imported as M-00FA_A-7406-10-6663 and
+// downloaded: its fingerprint is a hash of this file, and devices in projects refer to it. A
+// change of the description needs a new application version (Version in bio.star).
+func TestApplication(t *testing.T) {
+	dir := t.TempDir()
+	if err := product.WriteFiles(dir, Product); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "M-00FA", Product.AppID()+".xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const want = "3da676daf41c4b1f78585501eaab757efa8a74a3d4ab83b1cdc500de51720082"
+	if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != want {
+		t.Errorf("The application of version %02X changed (sha256 %s): give it a new version", Product.Version, got)
 	}
 }
