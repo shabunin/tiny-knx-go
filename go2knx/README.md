@@ -17,7 +17,9 @@ without ETS, editing and configuring projects, and the bus tools. A module of it
 | :--- | :--- |
 | `ets/knxproj` | Reads ETS projects (.knxproj): devices, group addresses, parameters; computes what ETS downloads into System B devices (tables, parameter segments, the merged load procedure of knx_master.xml) and BIM M112 devices (absolute segments with tables and parameters, the application's load procedure), with the Dynamic section and unions; edits projects without ETS (Editor: imports product databases, adds devices, sets parameters, group addresses and links, writes unchanged files back byte for byte) |
 | `ets/product` | Describes the ETS product of a device in Go, as kScript does in Python: parameter pages, channels, parameter types, group objects and what depends on which parameter (`When`), with the memory layout and object numbers following from the description; writes the product database (the manufacturer folder of a .knxprod) and gives the firmware its group objects and parameters |
-| `ets/product/script` | Describes products in Starlark, as kScript does in Python, with the builder of `ets/product` |
+| `ets/product/script` | Describes products in Starlark, as kScript does in Python, with the builder of `ets/product`; or writes the XML of a product database element by element, which the decompiler does |
+| `ets/product/raw` | The XML of product databases as a tree of elements of any schema: parses, writes the same bytes back, compares two trees |
+| `ets/product/decompile` | Turns a product database (.knxprod) into a Starlark script that compiles back to the same files, byte for byte: parameters and objects by name in the dynamic part, with their texts in comments, repeated channels and blocks as functions of their index |
 | `products/bio` | A binary input/output module with four channels, each an input or an output, described in `bio.star`; `tkbio4` is its firmware side, generated from the description |
 | `load` | Runs load procedures (downloads, with the memory-mapped load state machines of BIM M112 and extended memory services) and compares a device with a download (Verify) |
 
@@ -30,7 +32,7 @@ without ETS, editing and configuring projects, and the bus tools. A module of it
 | `cmd/baosctl` | REPL for the JSON datapoints of knxgw, a port of dobaos.tool, with history, line editing and completion |
 | `cmd/knxprog` | Programs devices from an ETS project without ETS: assigns individual addresses (`-part ia` only that) and downloads applications, parameters and group addresses (full or partial) of System B devices and, experimentally, BIM M112 devices (0701), over any medium of knxgw; `-verify` compares a device with the project without writing |
 | `cmd/knxedit` | Edits ETS projects without ETS: imports a product database (.knxprod) as ETS converts it, adds a device by order number, with its serial number, sets parameters as the Parameters window (dynamic section, Assigns), adds group ranges and group addresses, links group objects; `-describe` prints a device's parameters and objects; `knxproj-sign.ps1` signs the result on Windows with the installed ETS's signing library |
-| `cmd/knxprod` | Writes the product database of products described in Starlark (`.star`) or Go, and their firmware side as Go code (`-go`); `knxprod-sign.ps1` signs it on Windows with the installed ETS's signing library and packs the .knxprod that ETS imports |
+| `cmd/knxprod` | Writes the product database of products described in Starlark (`.star`) or Go, and their firmware side as Go code (`-go`); `knxprod-sign.ps1` signs it on Windows with the installed ETS's signing library and packs the .knxprod that ETS imports; `-decompile` turns a .knxprod into a Starlark script |
 | `cmd/knxvbus` | Virtual KNX line with devices, served as a KNXnet/IP interface that ETS finds and tunnels to; simulated switch, dimmer, push buttons, thermostat and heating |
 
 **Internal**, shared by the commands
@@ -301,6 +303,45 @@ powershell -NoProfile -ExecutionPolicy Bypass -File knxprod-sign.ps1 tkbio4 TKBI
 ```
 
 `-zip` packs the folder unsigned, which `knxedit -import` takes as well.
+
+### Decompiling product databases
+
+`knxprod -decompile` turns a product database into a Starlark script, with the long texts
+(segment data, scripts) in files next to it; `knxprod` compiles the script back to the files of
+the database, the same bytes as long as it is not changed. Each element of the XML is a call with
+its attributes as arguments; in the dynamic part parameters and group objects are referred to
+by name, with their texts and those of the values of `when` in comments, and parts that repeat but
+for their numbers (the channels of four inputs, their parameters and objects) are functions of
+their index:
+
+```python
+# 4 runs of 6 from ComObject: oBin[0].o, oBin[1].o, oBin[2].o, oBin[3].o; i from 0
+def com_object_o_bin_o(i):
+    return [
+        ComObject(Id = "@O-%d" % (171 + 6 * i), Name = "oBin[%d].oBlock" % i, Text = "[I%d] Input Lock" % (1 + i), Number = 171 + 6 * i, ...),
+        ...
+    ]
+
+# 4 choose: eInputCfg[0], eInputCfg[1], eInputCfg[2], eInputCfg[3]; i from 0
+def choose_e_input_cfg(i):
+    return choose(ParamRefId = ref("eInputCfg[%d]" % i))(
+        when(test = "1")(  # Binary Input
+            Channel(Id = "@CH-%d" % (1 + i), Name = "Input %d - Binary Input" % (1 + i), ...)(
+                ...
+                ParameterRefRef(RefId = ref("bin[%d].eType" % i)),  # Type
+                choose(ParamRefId = ref("bin[%d].eType" % i))(  # Type
+                    when(test = "0")(  # Push Button
+```
+
+```sh
+go run ./cmd/knxprod -decompile -o quad knxprojects/Quad_Plus_1.6_EIFAItR_ETS5_Cert.knxprod
+go run ./cmd/knxprod -master knxprojects/Quad_Plus_1.6_EIFAItR_ETS5_Cert.knxprod -o quad-xml quad/Quad_Plus_1.6_EIFAItR_ETS5_Cert.star
+```
+
+The decompiler compiles the script it writes and compares it with the database; should a name or
+a function not give the same XML, it writes the script without them. Signing a changed product
+of another manufacturer (its IDs stay those of the manufacturer) has not been tried. Encrypted
+product databases are not supported.
 
 ### A simulated installation
 

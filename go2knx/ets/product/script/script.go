@@ -35,7 +35,9 @@ package script
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -57,7 +59,45 @@ func LoadFile(name string) ([]*product.Product, error) {
 // Load runs a script and returns the products it describes, checked. src is the script, or nil
 // to read the file name. Scripts it loads are read from the folder of name.
 func Load(name string, src any) ([]*product.Product, error) {
-	l := &loader{dir: filepath.Dir(name), modules: map[string]*module{}}
+	r, err := Run(name, src)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(r.Products) == 0 {
+		return nil, fmt.Errorf("%s: no product()", name)
+	}
+
+	return r.Products, nil
+}
+
+// A Result is what a script describes: products, or the files of a product database written
+// element by element.
+type Result struct {
+	Products []*product.Product
+	Files    []File
+}
+
+// Run runs a script and returns what it describes, the products checked. src is the script, or
+// nil to read the file name.
+func Run(name string, src any) (*Result, error) {
+	return run(&loader{dir: filepath.Dir(name)}, name, src)
+}
+
+// RunFS runs the script name of a file system, which also has the scripts it loads and the files
+// of its blob() calls.
+func RunFS(fsys fs.FS, name string) (*Result, error) {
+	src, err := fs.ReadFile(fsys, name)
+	if err != nil {
+		return nil, err
+	}
+
+	return run(&loader{dir: path.Dir(name), fsys: fsys}, name, src)
+}
+
+func run(l *loader, name string, src any) (*Result, error) {
+	l.modules = map[string]*module{}
+	l.registries = map[string]*registry{}
 
 	thread := &starlark.Thread{Name: name, Load: l.load}
 	thread.SetLocal(productsKey, l)
@@ -72,11 +112,11 @@ func Load(name string, src any) ([]*product.Product, error) {
 		}
 	}
 
-	if len(l.products) == 0 {
-		return nil, fmt.Errorf("%s: no product()", name)
+	if len(l.products) == 0 && len(l.files) == 0 {
+		return nil, fmt.Errorf("%s: no product() and no output()", name)
 	}
 
-	return l.products, nil
+	return &Result{Products: l.products, Files: l.files}, nil
 }
 
 // MustLoad is Load for scripts embedded in a program, which panics on an error.
@@ -113,8 +153,22 @@ type module struct {
 // loader runs the scripts that a script loads, each once, and collects the products of all.
 type loader struct {
 	dir      string
+	fsys     fs.FS              // nil: the files of the OS
 	modules  map[string]*module // nil while running: a load cycle
 	products []*product.Product
+	files    []File
+
+	// registries has the IDs of the elements made so far, by the prefix of ids().
+	registries map[string]*registry
+}
+
+// read returns a file of the folder of the script.
+func (l *loader) read(name string) ([]byte, error) {
+	if l.fsys != nil {
+		return fs.ReadFile(l.fsys, path.Join(l.dir, name))
+	}
+
+	return os.ReadFile(filepath.Join(l.dir, name))
 }
 
 func (l *loader) load(thread *starlark.Thread, name string) (starlark.StringDict, error) {
@@ -135,7 +189,7 @@ func (l *loader) load(thread *starlark.Thread, name string) (starlark.StringDict
 
 	path := filepath.Join(l.dir, name)
 
-	src, err := os.ReadFile(path)
+	src, err := l.read(name)
 	if err != nil {
 		l.modules[name] = &module{err: err}
 		return nil, err
@@ -143,6 +197,7 @@ func (l *loader) load(thread *starlark.Thread, name string) (starlark.StringDict
 
 	child := &starlark.Thread{Name: path, Load: l.load}
 	child.SetLocal(productsKey, l)
+	child.SetLocal(prefixKey, thread.Local(prefixKey))
 
 	globals, err := starlark.ExecFileOptions(fileOptions, child, path, src, builtins())
 	m = &module{globals: globals, err: describeError(err)}
@@ -152,11 +207,21 @@ func (l *loader) load(thread *starlark.Thread, name string) (starlark.StringDict
 }
 
 func builtins() starlark.StringDict {
-	return starlark.StringDict{
+	b := starlark.StringDict{
 		"product": starlark.NewBuiltin("product", newProduct),
 		"enum":    starlark.NewBuiltin("enum", newEnum),
 		"number":  starlark.NewBuiltin("number", newNumber),
 	}
+
+	for _, name := range Elements {
+		b[name] = constructor(name)
+	}
+
+	for name, v := range rawBuiltins() {
+		b[name] = v
+	}
+
+	return b
 }
 
 func newProduct(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

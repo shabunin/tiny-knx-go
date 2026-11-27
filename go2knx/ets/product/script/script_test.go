@@ -122,3 +122,57 @@ g.when(g.param("X", "X", enum("E", 1, [(0, "No"), (1, "Yes")])), 3, lambda b: No
 		}
 	}
 }
+
+func TestRaw(t *testing.T) {
+	src := `ids("M-00FA_A-0001-01-0000_")
+KNX, Parameter, Memory = tags("KNX", "Parameter", "Memory")
+
+def param(n):
+    return Parameter(Id = "@P-%d" % n, Name = "P%d" % n, Value = "0", _attrs = {"xmlns:x": "y"})(
+        Memory(CodeSegment = "@RS-04-00000", Offset = str(n), BitOffset = "0"),
+    )
+
+output("M-00FA/App.xml", KNX(CreatedBy = "@@me")(
+    [param(n) for n in range(2)],
+    None,
+    el("Script", _text = "a < b;\nc"),
+    el("Languages")(el("Language", Identifier = "de-DE")(tr("@P-0", Text = "Eins", SuffixText = "s"))),
+))
+`
+
+	r, err := Run("test.star", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(r.Files) != 1 || r.Files[0].Path != "M-00FA/App.xml" {
+		t.Fatalf("Files %+v", r.Files)
+	}
+
+	got := string(r.Files[0].Root.Bytes())
+	for _, want := range []string{
+		`<KNX CreatedBy="@me">`,
+		`<Parameter Id="M-00FA_A-0001-01-0000_P-1" Name="P1" Value="0" xmlns:x="y">`,
+		`<Memory CodeSegment="M-00FA_A-0001-01-0000_RS-04-00000" Offset="1" BitOffset="0" />`,
+		"<Script>a &lt; b;\nc</Script>",
+		`<TranslationElement RefId="M-00FA_A-0001-01-0000_P-0">`,
+		`<Translation AttributeName="SuffixText" Text="s" />`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("No %s in\n%s", want, got)
+		}
+	}
+
+	for want, src := range map[string]string{
+		"needs ids() first":      `output("a.xml", el("a", Id = "@x"))`,
+		"attributes are keyword": `el("a")(tags("b")(el("c")))`,
+		"not an element":         `output("a.xml", el("a")(1))`,
+		"a path in the database": `output("../a.xml", el("a"))`,
+		"M-00FA/a.xml twice": `output("M-00FA/a.xml", el("a"))
+output("M-00FA/a.xml", el("a"))`,
+	} {
+		if _, err := Run("test.star", src); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: error %v, want one with %q", src, err, want)
+		}
+	}
+}

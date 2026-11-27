@@ -130,7 +130,12 @@ object table is ignored.
    4-channel binary input/output module described in `bio.star`, and its generated `tkbio4`).
    `knxvbus -sim` hosts a small installation built on it (`internal/vbus`: switch, dimmer, push
    buttons, thermostat, heating actuator, the binary I/O module, and rooms that the heating
-   warms).
+   warms). `ets/product/decompile` turns an unencrypted product database into a Starlark script
+   of element constructors (`ets/product/raw` keeps the XML byte for byte) that compiles back to
+   the same files: refs by parameter name and object number in the dynamic part, parts that repeat
+   but for their numbers as functions of an index, checked by compiling before it is written
+   (Zennio QUAD Plus: 48,569 lines plain, 31,538 with 21 functions; ekinex APEKCG2TP01: 34,554 and
+   26,593 with 34).
 9. ✅ BAOS mode: `baos` (ObjectServer protocol 1.x and 2.x: server items, datapoint descriptions,
    values, commands, parameters, indications; version detection and switching from link layer
    mode), `knxmon -baos`. `link/ft12` restores the module's mode on `Close`. Tested with a kBerry
