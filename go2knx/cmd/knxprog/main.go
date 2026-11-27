@@ -229,7 +229,7 @@ func program(line *gateway.Line, d *knxproj.Device, part knxproj.Part, assign, b
 
 	config := dl.Config()
 	config.MaxData = maxData
-	config.Log = func(s load.LoadStep) {
+	config.Log = func(s load.Step) {
 		n++
 		if verbose {
 			log.Printf("%v: %2d/%d %v", d, n, len(dl.Steps), s)

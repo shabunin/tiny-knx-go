@@ -114,18 +114,18 @@ func TestProcedure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var kinds []load.LoadKind
+	var kinds []load.Kind
 	for _, s := range dl.Steps {
 		kinds = append(kinds, s.Kind)
 	}
 
 	// The procedure ap1 of MV-07B0, with the segment of the parameters merged in.
-	want := []load.LoadKind{load.LoadConnect, load.LoadMapError, load.LoadUnload, load.LoadMapError,
-		load.LoadUnload, load.LoadUnload, load.LoadUnload, load.LoadUnload,
-		load.LoadLoad, load.LoadRelSegment, load.LoadLoad, load.LoadRelSegment, load.LoadLoad, load.LoadRelSegment,
-		load.LoadLoad, load.LoadRelSegment, load.LoadWriteRelMem, load.LoadWriteRelMem, load.LoadWriteRelMem,
-		load.LoadWriteRelMem, load.LoadWriteProp, load.LoadCompleted, load.LoadCompleted, load.LoadCompleted,
-		load.LoadCompleted, load.LoadRestart}
+	want := []load.Kind{load.Connect, load.MapError, load.Unload, load.MapError,
+		load.Unload, load.Unload, load.Unload, load.Unload,
+		load.Load, load.RelSegment, load.Load, load.RelSegment, load.Load, load.RelSegment,
+		load.Load, load.RelSegment, load.WriteRelMem, load.WriteRelMem, load.WriteRelMem,
+		load.WriteRelMem, load.WriteProp, load.LoadCompleted, load.LoadCompleted, load.LoadCompleted,
+		load.LoadCompleted, load.Restart}
 	if !slices.Equal(kinds, want) {
 		t.Fatalf("Steps %v", kinds)
 	}
@@ -157,11 +157,11 @@ func TestProcedure(t *testing.T) {
 
 	compared := false
 	for _, s := range dl.Steps {
-		if s.Kind == load.LoadRelSegment {
+		if s.Kind == load.RelSegment {
 			t.Errorf("Parameter download allocates: %v", s)
 		}
 
-		if s.Kind == load.LoadCompareProp && s.Object == 4 {
+		if s.Kind == load.CompareProp && s.Object == 4 {
 			compared = s.Data == nil
 		}
 	}
@@ -498,7 +498,7 @@ func TestUnions(t *testing.T) {
 	// The memory control blocks of the segment, element by element.
 	var starts []uint16
 	for _, s := range dl.Steps {
-		if s.Kind == load.LoadWriteProp && s.Property == 27 {
+		if s.Kind == load.WriteProp && s.Property == 27 {
 			starts = append(starts, s.Start)
 		}
 

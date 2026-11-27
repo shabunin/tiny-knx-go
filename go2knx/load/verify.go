@@ -45,7 +45,7 @@ func (m Mismatch) Differences() []int {
 
 // Verify reads the regions from the device and returns those that differ, without writing
 // anything: it checks that a computed download matches what ETS loaded into the device.
-func Verify(c *transport.Client, addr cemi.IndividualAddr, regions []Region, config DownloadConfig) ([]Mismatch, error) {
+func Verify(c *transport.Client, addr cemi.IndividualAddr, regions []Region, config Config) ([]Mismatch, error) {
 	d := &download{c: c, addr: addr, config: config}
 	defer c.Disconnect()
 

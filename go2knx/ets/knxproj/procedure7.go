@@ -62,7 +62,7 @@ func (d *Device) system7Download(a *Application, part Part) (*Download, error) {
 			}
 
 			lsm := uint8(num("LsmIdx"))
-			step := load.LoadStep{Object: lsm}
+			step := load.Step{Object: lsm}
 
 			switch s.XMLName.Local {
 			case "LdCtrlAbsSegment":
@@ -73,7 +73,7 @@ func (d *Device) system7Download(a *Application, part Part) (*Download, error) {
 					return nil, fmt.Errorf("knxproj: %s: segment at %#04x size %d", a.ID, address, size)
 				}
 
-				step.Kind = load.LoadSegment
+				step.Kind = load.Segment
 				step.Data = []byte{uint8(num("SegType")), byte(address >> 8), byte(address), byte(size >> 8), byte(size),
 					uint8(num("Access")), memType, uint8(num("SegFlags")), 0}
 				allocated[lsm] = append(allocated[lsm], allocation{address, size, memType})
@@ -82,11 +82,11 @@ func (d *Device) system7Download(a *Application, part Part) (*Download, error) {
 				address := uint16(num("Address"))
 				v := a.ProgramVersion()
 
-				step.Kind = load.LoadSegment
+				step.Kind = load.Segment
 				step.Data = append([]byte{2, byte(address >> 8), byte(address), a.x.PeiType}, v[:]...)
 
 			case "LdCtrlTaskPtr":
-				step.Kind = load.LoadSegment
+				step.Kind = load.Segment
 				step.Data = []byte{3}
 
 				for _, name := range []string{"InitPtr", "SavePtr", "SerialPtr"} {
@@ -99,11 +99,11 @@ func (d *Device) system7Download(a *Application, part Part) (*Download, error) {
 			case "LdCtrlTaskCtrl1":
 				address := uint16(num("Address"))
 
-				step.Kind = load.LoadSegment
+				step.Kind = load.Segment
 				step.Data = []byte{4, byte(address >> 8), byte(address), uint8(num("Count")), 0, 0, 0, 0, 0}
 
 			case "LdCtrlTaskCtrl2":
-				step.Kind = load.LoadSegment
+				step.Kind = load.Segment
 				step.Data = []byte{5}
 
 				for _, name := range []string{"Callback", "Address", "Seg0", "Seg1"} {
@@ -116,7 +116,7 @@ func (d *Device) system7Download(a *Application, part Part) (*Download, error) {
 				for i, seg := range img.Memory {
 					for _, al := range allocated[lsm] {
 						if seg.Address >= al.address && uint32(seg.Address)+uint32(len(seg.Data)) <= uint32(al.address)+al.size {
-							dl.Steps = append(dl.Steps, load.LoadStep{Kind: load.LoadWriteMem, Object: lsm,
+							dl.Steps = append(dl.Steps, load.Step{Kind: load.WriteMem, Object: lsm,
 								Address: seg.Address, Data: seg.Data, Verify: true})
 							written[i] = true
 

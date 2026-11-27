@@ -43,14 +43,14 @@ func ParsePart(s string) (Part, error) {
 // A Download is a computed download of a device.
 type Download struct {
 	Image *Image
-	Steps []load.LoadStep
+	Steps []load.Step
 	Mask  uint16
 	Key   uint32
 
-	// MemoryMapped is set for the load state machines of BIM M112, see load.DownloadConfig.
+	// MemoryMapped is set for the load state machines of BIM M112, see load.Config.
 	MemoryMapped bool
 
-	// Extended is set for an application with extended memory services, see load.DownloadConfig.
+	// Extended is set for an application with extended memory services, see load.Config.
 	Extended bool
 
 	// Regions are what the device keeps of a full download, to compare with load.Verify: the
@@ -61,8 +61,8 @@ type Download struct {
 // Config returns the configuration of load.Download and load.Verify for the download.
 //
 // MaxData is left 0 (standard frames); set it for a line that passes extended frames.
-func (dl *Download) Config() load.DownloadConfig {
-	return load.DownloadConfig{Mask: dl.Mask, Key: dl.Key, MemoryMapped: dl.MemoryMapped, Extended: dl.Extended}
+func (dl *Download) Config() load.Config {
+	return load.Config{Mask: dl.Mask, Key: dl.Key, MemoryMapped: dl.MemoryMapped, Extended: dl.Extended}
 }
 
 // Download computes the image of the device and the steps that load part of it: for System B, the
@@ -149,7 +149,7 @@ func (d *Device) Download(part Part) (*Download, error) {
 		}
 
 		switch step.Kind {
-		case load.LoadUnload, load.LoadLoad, load.LoadCompleted, load.LoadWriteProp, load.LoadImageProp, load.LoadCompareProp:
+		case load.Unload, load.Load, load.LoadCompleted, load.WriteProp, load.LoadImageProp, load.CompareProp:
 			_, used := img.Segments[step.Object]
 			step.Optional = !used && img.Table(step.Object) == nil
 		}
@@ -159,16 +159,16 @@ func (d *Device) Download(part Part) (*Download, error) {
 
 	// The checks of hidden property parameters, once connected: the device must be the hardware
 	// the application is for.
-	var checks []load.LoadStep
+	var checks []load.Step
 	for _, c := range img.Checks {
-		checks = append(checks, load.LoadStep{Kind: load.LoadCompareProp, Object: c.Object, Property: c.Property, Data: c.Data})
+		checks = append(checks, load.Step{Kind: load.CompareProp, Object: c.Object, Property: c.Property, Data: c.Data})
 		dl.Regions = append(dl.Regions, load.Region{Name: c.Name, Object: c.Object, Property: c.Property, Data: c.Data})
 	}
 
 	if len(checks) > 0 {
 		at := 0
 		for i, s := range dl.Steps {
-			if s.Kind == load.LoadConnect {
+			if s.Kind == load.Connect {
 				at = i + 1
 				break
 			}
@@ -201,7 +201,7 @@ func (d *Device) Download(part Part) (*Download, error) {
 var tableNames = map[uint8]string{1: "address table", 2: "association table", 3: "group object table"}
 
 // convert turns an LdCtrl element into a step with its data.
-func convert(s xStep, img *Image, imaged map[string]bool) (load.LoadStep, error) {
+func convert(s xStep, img *Image, imaged map[string]bool) (load.Step, error) {
 	var err error
 
 	num := func(name string) uint32 {
@@ -234,25 +234,25 @@ func convert(s xStep, img *Image, imaged map[string]bool) (load.LoadStep, error)
 		return v == "true" || v == "1"
 	}
 
-	var step load.LoadStep
+	var step load.Step
 
 	switch s.XMLName.Local {
 	case "LdCtrlConnect":
-		step.Kind = load.LoadConnect
+		step.Kind = load.Connect
 
 	case "LdCtrlDisconnect":
-		step.Kind = load.LoadDisconnect
+		step.Kind = load.Disconnect
 
 	case "LdCtrlRestart":
-		step.Kind = load.LoadRestart
+		step.Kind = load.Restart
 
 	case "LdCtrlUnload", "LdCtrlLoad", "LdCtrlLoadCompleted":
-		step.Kind = map[string]load.LoadKind{"LdCtrlUnload": load.LoadUnload, "LdCtrlLoad": load.LoadLoad,
+		step.Kind = map[string]load.Kind{"LdCtrlUnload": load.Unload, "LdCtrlLoad": load.Load,
 			"LdCtrlLoadCompleted": load.LoadCompleted}[s.XMLName.Local]
 		step.Object = uint8(num("LsmIdx"))
 
 	case "LdCtrlRelSegment":
-		step.Kind = load.LoadRelSegment
+		step.Kind = load.RelSegment
 		step.Object = uint8(num("LsmIdx"))
 		step.Size = num("Size")
 		step.Mode = uint8(num("Mode"))
@@ -268,7 +268,7 @@ func convert(s xStep, img *Image, imaged map[string]bool) (load.LoadStep, error)
 		}
 
 	case "LdCtrlWriteRelMem":
-		step.Kind = load.LoadWriteRelMem
+		step.Kind = load.WriteRelMem
 		step.Object = uint8(num("ObjIdx"))
 		step.Offset = num("Offset")
 		step.Verify = verify()
@@ -296,7 +296,7 @@ func convert(s xStep, img *Image, imaged map[string]bool) (load.LoadStep, error)
 		step.Data = data[step.Offset:end]
 
 	case "LdCtrlWriteProp":
-		step.Kind = load.LoadWriteProp
+		step.Kind = load.WriteProp
 		step.Object = uint8(num("ObjIdx"))
 		step.Property = uint8(num("PropId"))
 		step.Start = uint16(num("StartElement"))
@@ -318,7 +318,7 @@ func convert(s xStep, img *Image, imaged map[string]bool) (load.LoadStep, error)
 		imaged[fmt.Sprint(step.Object, "/", step.Property)] = true
 
 	case "LdCtrlCompareProp":
-		step.Kind = load.LoadCompareProp
+		step.Kind = load.CompareProp
 		step.Object = uint8(num("ObjIdx"))
 		step.Property = uint8(num("PropId"))
 		step.Data = inline()
@@ -330,12 +330,12 @@ func convert(s xStep, img *Image, imaged map[string]bool) (load.LoadStep, error)
 		}
 
 	case "LdCtrlMapError":
-		step.Kind = load.LoadMapError
+		step.Kind = load.MapError
 		step.Original = num("OriginalError")
 		step.Mapped = num("MappedError")
 
 	case "LdCtrlDelay":
-		step.Kind = load.LoadDelay
+		step.Kind = load.Delay
 		step.Delay = time.Duration(num("DelayTime")) * time.Millisecond
 
 	default:

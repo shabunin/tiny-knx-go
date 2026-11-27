@@ -268,11 +268,11 @@ func TestQuadPlusImage(t *testing.T) {
 	var written, version bool
 
 	for _, s := range dl.Steps {
-		if s.Kind == load.LoadWriteRelMem && s.Object == 4 {
+		if s.Kind == load.WriteRelMem && s.Object == 4 {
 			written = len(s.Data) == 2100
 		}
 
-		if s.Kind == load.LoadCompareProp && s.Object == 4 && s.Property == 13 {
+		if s.Kind == load.CompareProp && s.Object == 4 && s.Property == 13 {
 			version = bytes.Equal(s.Data, []byte{0x00, 0x71, 0x42, 0x41, 0x16})
 		}
 	}

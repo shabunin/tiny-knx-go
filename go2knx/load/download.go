@@ -13,43 +13,43 @@ import (
 	"github.com/shabunin/tiny-knx-go/transport"
 )
 
-// A LoadKind is the kind of a step of a load procedure: the LdCtrl… elements of the product
+// A Kind is the kind of a step of a load procedure: the LdCtrl… elements of the product
 // database, from the mask version (knx_master.xml) and the application program merged into it.
-type LoadKind uint8
+type Kind uint8
 
 const (
-	LoadConnect     LoadKind = iota // LdCtrlConnect
-	LoadDisconnect                  // LdCtrlDisconnect
-	LoadUnload                      // LdCtrlUnload: load state machine event unload
-	LoadLoad                        // LdCtrlLoad: event start loading
-	LoadCompleted                   // LdCtrlLoadCompleted: event load completed
-	LoadRelSegment                  // LdCtrlRelSegment: allocate a relative segment
-	LoadWriteRelMem                 // LdCtrlWriteRelMem: write Data at the segment of Object
-	LoadWriteProp                   // LdCtrlWriteProp: write Data to a property
-	LoadImageProp                   // LdCtrlLoadImageProp: read a property and keep its value
-	LoadCompareProp                 // LdCtrlCompareProp: compare a property with Data, or the kept value
-	LoadMapError                    // LdCtrlMapError: ignore or restore an error in the next steps
-	LoadDelay                       // LdCtrlDelay
-	LoadRestart                     // LdCtrlRestart
-	LoadSegment                     // LdCtrlAbsSegment, LdCtrlTaskSegment, …: an additional load control
-	LoadWriteMem                    // write Data at Address, in an absolute segment
+	Connect       Kind = iota // LdCtrlConnect
+	Disconnect                // LdCtrlDisconnect
+	Unload                    // LdCtrlUnload: load state machine event unload
+	Load                      // LdCtrlLoad: event start loading
+	LoadCompleted             // LdCtrlLoadCompleted: event load completed
+	RelSegment                // LdCtrlRelSegment: allocate a relative segment
+	WriteRelMem               // LdCtrlWriteRelMem: write Data at the segment of Object
+	WriteProp                 // LdCtrlWriteProp: write Data to a property
+	LoadImageProp             // LdCtrlLoadImageProp: read a property and keep its value
+	CompareProp               // LdCtrlCompareProp: compare a property with Data, or the kept value
+	MapError                  // LdCtrlMapError: ignore or restore an error in the next steps
+	Delay                     // LdCtrlDelay
+	Restart                   // LdCtrlRestart
+	Segment                   // LdCtrlAbsSegment, LdCtrlTaskSegment, …: an additional load control
+	WriteMem                  // write Data at Address, in an absolute segment
 )
 
-var loadKindNames = [...]string{"Connect", "Disconnect", "Unload", "Load", "LoadCompleted", "RelSegment",
+var kindNames = [...]string{"Connect", "Disconnect", "Unload", "Load", "LoadCompleted", "RelSegment",
 	"WriteRelMem", "WriteProp", "LoadImageProp", "CompareProp", "MapError", "Delay", "Restart",
 	"Segment", "WriteMem"}
 
-func (k LoadKind) String() string {
-	if int(k) < len(loadKindNames) {
-		return loadKindNames[k]
+func (k Kind) String() string {
+	if int(k) < len(kindNames) {
+		return kindNames[k]
 	}
 
-	return fmt.Sprintf("LoadKind(%d)", uint8(k))
+	return fmt.Sprintf("Kind(%d)", uint8(k))
 }
 
-// A LoadStep is one step of a load procedure, with its data already computed from the project.
-type LoadStep struct {
-	Kind LoadKind
+// A Step is one step of a load procedure, with its data already computed from the project.
+type Step struct {
+	Kind Kind
 
 	// Object is the interface object: LsmIdx or ObjIdx. With PropertyMappedLsms (System B) the
 	// load state machine n is the one of interface object n.
@@ -89,15 +89,15 @@ type LoadStep struct {
 	Optional bool
 }
 
-func (s LoadStep) String() string {
+func (s Step) String() string {
 	switch s.Kind {
-	case LoadUnload, LoadLoad, LoadCompleted:
+	case Unload, Load, LoadCompleted:
 		return fmt.Sprintf("%v %d", s.Kind, s.Object)
-	case LoadRelSegment:
+	case RelSegment:
 		return fmt.Sprintf("%v %d size %d mode %d fill %#02x", s.Kind, s.Object, s.Size, s.Mode, s.Fill)
-	case LoadWriteRelMem:
+	case WriteRelMem:
 		return fmt.Sprintf("%v %d offset %d, %d bytes%s", s.Kind, s.Object, s.Offset, len(s.Data), verified(s.Verify))
-	case LoadWriteProp:
+	case WriteProp:
 		return fmt.Sprintf("%v %d/%d%s = % x%s", s.Kind, s.Object, s.Property, element(s.Start), s.Data, verified(s.Verify))
 	case LoadImageProp:
 		if s.Count > 1 {
@@ -105,19 +105,19 @@ func (s LoadStep) String() string {
 		}
 
 		return fmt.Sprintf("%v %d/%d%s", s.Kind, s.Object, s.Property, element(s.Start))
-	case LoadSegment:
+	case Segment:
 		return fmt.Sprintf("%v %d: %s", s.Kind, s.Object, segmentText(s.Data))
-	case LoadWriteMem:
+	case WriteMem:
 		return fmt.Sprintf("%v %#04x, %d bytes%s", s.Kind, s.Address, len(s.Data), verified(s.Verify))
-	case LoadCompareProp:
+	case CompareProp:
 		if s.Data == nil {
 			return fmt.Sprintf("%v %d/%d with the loaded image", s.Kind, s.Object, s.Property)
 		}
 
 		return fmt.Sprintf("%v %d/%d = % x", s.Kind, s.Object, s.Property, s.Data)
-	case LoadMapError:
+	case MapError:
 		return fmt.Sprintf("%v %#08x → %#x", s.Kind, s.Original, s.Mapped)
-	case LoadDelay:
+	case Delay:
 		return fmt.Sprintf("%v %v", s.Kind, s.Delay)
 	}
 
@@ -170,18 +170,18 @@ func verified(v bool) string {
 // rejected write of a property of a missing interface object.
 const ErrorMissingObject = 0xC0042B08
 
-// A LoadError is a step that failed.
-type LoadError struct {
-	Step LoadStep
+// An Error is a step that failed.
+type Error struct {
+	Step Step
 	Code uint32 // ErrorMissingObject for a rejected property write, otherwise 0
 	Err  error
 }
 
-func (e *LoadError) Error() string { return fmt.Sprintf("%v: %v", e.Step, e.Err) }
-func (e *LoadError) Unwrap() error { return e.Err }
+func (e *Error) Error() string { return fmt.Sprintf("%v: %v", e.Step, e.Err) }
+func (e *Error) Unwrap() error { return e.Err }
 
-// DownloadConfig configures Download.
-type DownloadConfig struct {
+// Config configures Download.
+type Config struct {
 	// Mask is the mask version that the device must report; 0 skips the check.
 	Mask uint16
 
@@ -206,7 +206,7 @@ type DownloadConfig struct {
 	MemoryMapped bool
 
 	// Log, if set, is called before each step.
-	Log func(step LoadStep)
+	Log func(step Step)
 }
 
 // Load state machine events and states (KNX 03_05_02).
@@ -250,7 +250,7 @@ const (
 // Download runs a load procedure on the device at addr over c: it connects, checks the mask
 // version, authorizes, and runs the steps. The steps come from the product database
 // (package ets/knxproj) and include their own Connect, Restart and Disconnect.
-func Download(c *transport.Client, addr cemi.IndividualAddr, steps []LoadStep, config DownloadConfig) error {
+func Download(c *transport.Client, addr cemi.IndividualAddr, steps []Step, config Config) error {
 	d := &download{c: c, addr: addr, config: config, images: make(map[[2]uint8][]byte), mapped: make(map[uint32]uint32)}
 	defer c.Disconnect()
 
@@ -260,9 +260,9 @@ func Download(c *transport.Client, addr cemi.IndividualAddr, steps []LoadStep, c
 		}
 
 		if err := d.run(step); err != nil {
-			var le *LoadError
+			var le *Error
 			if !errors.As(err, &le) {
-				le = &LoadError{Step: step, Err: err}
+				le = &Error{Step: step, Err: err}
 			}
 
 			if mapped, ok := d.mapped[le.Code]; ok && le.Code != 0 && mapped == 0 || step.Optional {
@@ -279,46 +279,46 @@ func Download(c *transport.Client, addr cemi.IndividualAddr, steps []LoadStep, c
 type download struct {
 	c         *transport.Client
 	addr      cemi.IndividualAddr
-	config    DownloadConfig
+	config    Config
 	connected bool
 	maxData   int
 	images    map[[2]uint8][]byte
 	mapped    map[uint32]uint32
 }
 
-func (d *download) run(s LoadStep) error {
-	if !d.connected && s.Kind != LoadConnect && s.Kind != LoadDisconnect && s.Kind != LoadMapError && s.Kind != LoadDelay {
+func (d *download) run(s Step) error {
+	if !d.connected && s.Kind != Connect && s.Kind != Disconnect && s.Kind != MapError && s.Kind != Delay {
 		return errors.New("not connected")
 	}
 
 	switch s.Kind {
-	case LoadConnect:
+	case Connect:
 		return d.connect()
 
-	case LoadDisconnect:
+	case Disconnect:
 		d.c.Disconnect()
 		d.connected = false
 
-	case LoadSegment:
+	case Segment:
 		return d.loadEvent(s, append([]byte{lsmAdditional}, s.Data...), lsmLoading)
 
-	case LoadWriteMem:
+	case WriteMem:
 		return d.writeMemory(uint32(s.Address), s.Data, s.Verify)
 
-	case LoadUnload:
+	case Unload:
 		return d.loadEvent(s, []byte{lsmUnload}, lsmUnloaded)
 
-	case LoadLoad:
+	case Load:
 		return d.loadEvent(s, []byte{lsmStartLoading}, lsmLoading)
 
 	case LoadCompleted:
 		return d.loadEvent(s, []byte{lsmCompleted}, lsmLoaded)
 
-	case LoadRelSegment:
+	case RelSegment:
 		return d.loadEvent(s, []byte{lsmAdditional, controlRelativeAllocation,
 			byte(s.Size >> 24), byte(s.Size >> 16), byte(s.Size >> 8), byte(s.Size), s.Mode, s.Fill}, lsmLoading)
 
-	case LoadWriteRelMem:
+	case WriteRelMem:
 		ref, err := d.readProperty(s, pidTableReference)
 		if err != nil {
 			return err
@@ -335,12 +335,12 @@ func (d *download) run(s LoadStep) error {
 
 		return d.writeMemory(base+s.Offset, s.Data, s.Verify)
 
-	case LoadWriteProp:
+	case WriteProp:
 		got, err := d.writeProperty(s, s.Property, s.Data)
 
 		// Without Verify, the answer is not checked: a kBerry (BAOS 83x) answers the writes of
 		// its memory control blocks (PID_MCB_TABLE) with no elements, and ETS goes on.
-		var rejected *LoadError
+		var rejected *Error
 		if errors.As(err, &rejected) && rejected.Code == ErrorMissingObject && !s.Verify {
 			break
 		}
@@ -368,7 +368,7 @@ func (d *download) run(s LoadStep) error {
 
 		d.images[[2]uint8{s.Object, s.Property}] = value
 
-	case LoadCompareProp:
+	case CompareProp:
 		want := s.Data
 		if want == nil {
 			want = d.images[[2]uint8{s.Object, s.Property}]
@@ -383,13 +383,13 @@ func (d *download) run(s LoadStep) error {
 			return fmt.Errorf("the device has % x instead of % x; a full download is needed", got, want)
 		}
 
-	case LoadMapError:
+	case MapError:
 		d.mapped[s.Original] = s.Mapped
 
-	case LoadDelay:
+	case Delay:
 		time.Sleep(s.Delay)
 
-	case LoadRestart:
+	case Restart:
 		// The device may restart before it acknowledges.
 		_, _ = d.c.Request(apdu.Restart{}, nil)
 		d.c.Disconnect()
@@ -438,7 +438,7 @@ func (d *download) connect() error {
 }
 
 // loadEvent writes PID_LOAD_STATE_CONTROL, padded to 10 bytes like ETS, and checks the state.
-func (d *download) loadEvent(s LoadStep, event []byte, state uint8) error {
+func (d *download) loadEvent(s Step, event []byte, state uint8) error {
 	if d.config.MemoryMapped {
 		return d.m112Event(s, event, state)
 	}
@@ -460,7 +460,7 @@ func (d *download) loadEvent(s LoadStep, event []byte, state uint8) error {
 
 // m112Event writes the load control record of BIM M112 and waits for the state. An additional
 // load control has a reserved octet after its type.
-func (d *download) m112Event(s LoadStep, event []byte, state uint8) error {
+func (d *download) m112Event(s Step, event []byte, state uint8) error {
 	if s.Object < 1 || s.Object > 4 {
 		return fmt.Errorf("load state machine %d of BIM M112", s.Object)
 	}
@@ -502,7 +502,7 @@ func (d *download) m112Event(s LoadStep, event []byte, state uint8) error {
 	return fmt.Errorf("load state % x, expected %d", got, state)
 }
 
-func (d *download) writeProperty(s LoadStep, pid uint8, data []byte) ([]byte, error) {
+func (d *download) writeProperty(s Step, pid uint8, data []byte) ([]byte, error) {
 	start := s.Start
 	if start == 0 || pid == pidLoadStateControl {
 		start = 1
@@ -523,13 +523,13 @@ func (d *download) writeProperty(s LoadStep, pid uint8, data []byte) ([]byte, er
 
 	r := response.(apdu.PropertyValueResponse)
 	if r.Count == 0 {
-		return nil, &LoadError{Step: s, Code: ErrorMissingObject, Err: fmt.Errorf("property %d/%d: write rejected", s.Object, pid)}
+		return nil, &Error{Step: s, Code: ErrorMissingObject, Err: fmt.Errorf("property %d/%d: write rejected", s.Object, pid)}
 	}
 
 	return r.Data, nil
 }
 
-func (d *download) readProperty(s LoadStep, pid uint8) ([]byte, error) {
+func (d *download) readProperty(s Step, pid uint8) ([]byte, error) {
 	count, start := s.Count, s.Start
 	if count == 0 || pid == pidTableReference {
 		count = 1
