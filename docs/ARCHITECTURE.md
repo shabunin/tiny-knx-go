@@ -4,6 +4,26 @@ tiny-knx-go is a protocol-level KNX stack for building KNX devices in Go, on Lin
 microcontrollers (TinyGo). It is to Go what the Tasmota/esp-knx-ip and thelsing/OpenKNX stacks are to
 Arduino, with the bus connection and the configuration source kept pluggable.
 
+## Two modules
+
+The repository holds two Go modules, and the dependency goes one way:
+
+- **tiny-knx-go** (the root): the stack, for TinyGo and the host: `cemi`, `apdu`, `dpt`,
+  `transport`, `secure`, `knxnet`, the links, `baos`, `device` with `device/ets` (the device side
+  of an ETS download) and the management services of `mgmt` (scan, properties, individual
+  addresses, programming mode). `make tinygo-test` and `make tinygo-build` keep it TinyGo
+  compatible.
+- **go2knx** (`go2knx/`, `github.com/shabunin/tiny-knx-go/go2knx`): commissioning and device
+  management on a host, built on the stack: ETS projects and product databases
+  (`go2knx/ets/knxproj`, `go2knx/ets/product`), load procedures and verification (`go2knx/load`),
+  the commands (`go2knx/cmd/…`: knxprog, knxedit, knxmon, knxgw, baosctl, knxvbus) and their
+  internal packages (gateway, sdk, vbus). Its go.mod replaces the stack with `../`, so the two
+  are changed together; a tag of the stack is needed before go2knx can be installed with
+  `go install`.
+
+Below, paths of go2knx are given from `go2knx/`, and `mgmt.Download`/`mgmt.Verify` of earlier
+items are now `load.Download`/`load.Verify`.
+
 ## Principles
 
 1. **Protocol only in the core.** No `reflect`, no `net`, no third-party modules. Anything
@@ -48,7 +68,7 @@ Arduino, with the bus connection and the configuration source kept pluggable.
 
 ## ETS programming
 
-ETS support lives in a separate package (`ets`), not in the core. `device` offers the building
+ETS support lives in a separate package (`device/ets`), not in the core. `device` offers the building
 blocks: interface objects with properties (`AddInterfaceObject`), memory services (`SetMemory`)
 and `Bind`, which sets the flags and group addresses of the group objects. `ets.Attach` adds the
 System B (0x07B0) objects of the thelsing stack: 1 group address table, 2 association table,
@@ -59,7 +79,7 @@ through a `Storage` interface (flash on a microcontroller, a file on Linux). Dev
 configured another way never link it.
 
 The first ETS target is `knx-demo-tp.knxprod` from the thelsing stack (manufacturer 0x00FA,
-application 0xABCE version 0x79). `ets/download_test.go` replays such a download on the mock bus;
+application 0xABCE version 0x79). `device/ets/download_test.go` replays such a download on the mock bus;
 `cmd/knxvbus -ets` hosts the device for a real ETS, which programs its address and downloads the
 application. Seen in that download: ETS reads the description of PID_TABLE of the association
 table to learn its format (PDT_GENERIC_04: TSAP and ASAP of 16 bits) and gives up without it;
@@ -217,7 +237,7 @@ object table is ignored.
     the archive byte for byte (tested on the ETS 6 exports in knxprojects/).
 
     Signatures: ETS checks each folder against its .signature (RSA in ETS; ETS reports "no valid
-    signature" or "invalid import data"). `cmd/knxedit/knxproj-sign.ps1` signs on Windows with the
+    signature" or "invalid import data"). `go2knx/cmd/knxedit/knxproj-sign.ps1` signs on Windows with the
     installed ETS: CheckDirectorySignature and SignDirectory of Knx.Ets.XmlSigning.dll (non-public
     static, through reflection in Windows PowerShell 5.1), the signature without its BOM, only the
     folders that do not check. Checked 2026-11-26: the Ekinex EK-CG2-TP (APEKCG2TP01, ETS 5.7

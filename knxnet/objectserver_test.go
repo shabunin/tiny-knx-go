@@ -1,3 +1,5 @@
+//go:build !tinygo || !knxnet_packets
+
 package knxnet
 
 import (

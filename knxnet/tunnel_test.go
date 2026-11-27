@@ -1,3 +1,5 @@
+//go:build !tinygo || !knxnet_packets
+
 package knxnet
 
 import (
@@ -9,7 +11,6 @@ import (
 )
 
 var (
-	t0         = time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 	tunnelAddr = cemi.NewIndividualAddr3(1, 1, 250)
 )
 

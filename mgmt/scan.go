@@ -1,5 +1,6 @@
-// Package mgmt implements management procedures that tools use on a KNX installation: finding the
-// devices of a line and reading the interface objects of a device.
+// Package mgmt implements management services that tools use on a KNX installation: finding the
+// devices of a line, reading the interface objects of a device, assigning individual addresses
+// and switching the programming mode. Downloads are in go2knx/load.
 package mgmt
 
 import (

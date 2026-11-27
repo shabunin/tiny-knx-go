@@ -1,3 +1,9 @@
+//go:build !tinygo || knxnet_packets
+
+// Under TinyGo the packet tests are a binary of their own (-tags knxnet_packets): with the others
+// they overflow the 256 KB flash of cortex-m-qemu, and riscv-qemu has no crypto/rand for the
+// Secure tests.
+
 package knxnet
 
 import (
@@ -5,20 +11,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/shabunin/tiny-knx-go/cemi"
 )
-
-func mustHex(s string) []byte {
-	b, err := hex.DecodeString(strings.ReplaceAll(s, " ", ""))
-	if err != nil {
-		panic(err)
-	}
-
-	return b
-}
 
 // Packets from the KNXnet/IP specification (03_08_04 Tunnelling, examples) and from captures.
 func TestKnownPackets(t *testing.T) {

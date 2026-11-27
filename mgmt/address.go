@@ -152,6 +152,9 @@ func broadcast(l link.Link, a apdu.APDU) error {
 	}})
 }
 
+// pidProgMode is PID_PROGMODE of the device object.
+const pidProgMode = 54
+
 // SetProgrammingMode switches the programming mode of the device at addr on or off over the bus,
 // through PID_PROGMODE of its device object (mask versions 07B0, 091A and later).
 func SetProgrammingMode(l link.Link, addr cemi.IndividualAddr, on bool) error {
