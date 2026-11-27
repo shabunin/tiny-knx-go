@@ -26,35 +26,14 @@ func (p params) ParamBytes(offset, n int) []byte {
 	return p[offset : offset+n]
 }
 
-// set stores the named parameter of the product, big-endian.
+// set stores the named parameter of the product.
 func (p params) set(prod *product.Product, name string, value int) {
-	for _, b := range prod.Blocks {
-		for _, param := range b.Params {
-			if param.Name == name {
-				for i := param.Bits/8 - 1; i >= 0; i-- {
-					p[param.Offset+i] = byte(value)
-					value >>= 8
-				}
-
-				return
-			}
-		}
-	}
-
-	panic("no parameter " + name)
+	prod.Set(p, name, value)
 }
 
 // defaults returns the default parameters of the product.
 func defaults(prod *product.Product) params {
-	p := make(params, prod.ParamSize())
-
-	for _, b := range prod.Blocks {
-		for _, param := range b.Params {
-			p.set(prod, param.Name, param.Default)
-		}
-	}
-
-	return p
+	return prod.Defaults()
 }
 
 func ga(n int) cemi.GroupAddr {
@@ -92,15 +71,13 @@ func (tb *testBus) start(kind string, p params, addrs ...int) App {
 	}
 
 	var bindings []device.Binding
-	for _, b := range prod.Blocks {
-		for _, o := range b.Objects {
-			binding := device.Binding{Flags: o.Flags}
-			if i := len(bindings); i < len(addrs) && addrs[i] != 0 {
-				binding.Addresses = []cemi.GroupAddr{ga(addrs[i])}
-			}
-
-			bindings = append(bindings, binding)
+	for _, o := range prod.GroupObjects() {
+		binding := device.Binding{Flags: o.Flags}
+		if i := len(bindings); i < len(addrs) && addrs[i] != 0 {
+			binding.Addresses = []cemi.GroupAddr{ga(addrs[i])}
 		}
+
+		bindings = append(bindings, binding)
 	}
 
 	d.Bind(bindings)

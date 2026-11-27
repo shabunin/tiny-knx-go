@@ -12,6 +12,7 @@ import (
 	"github.com/shabunin/tiny-knx-go/cemi"
 	"github.com/shabunin/tiny-knx-go/device"
 	"github.com/shabunin/tiny-knx-go/device/ets"
+	"github.com/shabunin/tiny-knx-go/go2knx/ets/product"
 	"github.com/shabunin/tiny-knx-go/go2knx/internal/vbus"
 	"github.com/shabunin/tiny-knx-go/go2knx/load"
 	"github.com/shabunin/tiny-knx-go/link/mock"
@@ -338,6 +339,47 @@ func TestDownloadSimulated(t *testing.T) {
 	for _, d := range p.Devices {
 		download(t, bus, d, Full)
 		check(t, devices[d], d)
+	}
+}
+
+// TestVbusLayout checks that the simulated products lay their parameters out as the applications
+// that ETS converted from their earlier descriptions (tinytinyknx): the description changed, the
+// devices it describes must not.
+func TestVbusLayout(t *testing.T) {
+	p := open(t, tinytinyknx)
+
+	for _, d := range p.Devices {
+		a, err := d.Application()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var prod *product.Product
+		for _, candidate := range vbus.Products {
+			if candidate.Application == a.Number {
+				prod = candidate
+			}
+		}
+
+		if prod == nil {
+			t.Fatalf("%v: no product for application %04X", d, a.Number)
+		}
+
+		at := map[string]*xMemory{}
+		for i := range a.x.Static.Parameters {
+			at[a.x.Static.Parameters[i].Name] = a.x.Static.Parameters[i].Memory
+		}
+
+		for _, param := range prod.Params() {
+			m := at[param.Name]
+			if m == nil || int(m.Offset) != param.Offset || int(m.BitOffset) != param.Bit {
+				t.Errorf("%s %s: at %d.%d, the application has %+v", prod.OrderNumber, param.Name, param.Offset, param.Bit, m)
+			}
+		}
+
+		if len(at) != len(prod.Params()) {
+			t.Errorf("%s: %d parameters, the application has %d", prod.OrderNumber, len(prod.Params()), len(at))
+		}
 	}
 }
 

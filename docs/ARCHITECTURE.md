@@ -120,9 +120,12 @@ object table is ignored.
    machine, parameters, persistence). ETS finds the interface, programs the individual address and
    downloads the application of knx-demo-tp; the configuration survives a restart. Also tested
    with a replayed download and with Calimero/xknx as clients.
-   `ets/product` describes a product once in Go for both sides: it writes the product database
-   that OpenKNXproducer turns into a .knxprod and gives the firmware its group objects and
-   parameter offsets. `knxvbus -sim` hosts a small installation built on it (`internal/vbus`:
+   `ets/product` describes a product once in Go for both sides, as kScript does in Python:
+   pages, channels, parameter types, group objects and `When` dependencies, with the memory layout
+   and object numbers following from the description. It writes the product database, which
+   `cmd/knxprod/knxprod-sign.ps1` signs with the installed ETS into a .knxprod that ETS 6.3
+   imports, and gives the firmware its group objects and parameters (`products/bio`: a 4-channel
+   binary input/output module). `knxvbus -sim` hosts a small installation built on it (`internal/vbus`:
    switch, dimmer, push buttons, thermostat, heating actuator, and rooms that the heating warms).
 9. ✅ BAOS mode: `baos` (ObjectServer protocol 1.x and 2.x: server items, datapoint descriptions,
    values, commands, parameters, indications; version detection and switching from link layer

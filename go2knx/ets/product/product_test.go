@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/xml"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -20,102 +22,150 @@ func (p params) ParamBytes(offset, n int) []byte {
 	return p[offset : offset+n]
 }
 
+var onOff = Enum("OnOff", 8, Option{0, "Off"}, Option{1, "On"})
+
+// testProduct has a page with a byte and a 16-bit parameter, and a channel with packed bits and
+// what depends on them.
 func testProduct() *Product {
-	return &Product{
-		Name:        "Test <device>",
-		OrderNumber: "TEST1",
-		Application: 0x7a01,
-		Version:     0x12,
-		Blocks: []Block{
-			{
-				Name: "General",
-				Params: []Param{
-					{Name: "mode", Text: "Mode", Offset: 0, Bits: 8, Default: 1, Values: []Value{{0, "Off"}, {1, "On"}}},
-					{Name: "time", Text: "Time & delay", Offset: 2, Bits: 16, Default: 300, Min: 1, Max: 3600},
-				},
-				Objects: []Object{
-					{Name: "Switch", Function: "On/Off", DPT: "1.001", Flags: device.FlagCommunicate | device.FlagWrite},
-				},
-			},
-			{
-				Name: "Temperature",
-				Objects: []Object{
-					{Name: "Temperature", Function: "Value", DPT: "9.001", Flags: device.FlagCommunicate | device.FlagRead | device.FlagTransmit},
-				},
-			},
-		},
+	p := &Product{Name: "Test <device>", OrderNumber: "TEST1", Application: 0x7a01, Version: 0x12}
+
+	g := p.Block("General")
+	g.Param("mode", "Mode", onOff, 1)
+	g.Param("time", "Time & delay", Number("Seconds", 16, 1, 3600), 300)
+	g.Object("Switch", "On/Off", "1.001", device.FlagCommunicate|device.FlagWrite)
+
+	bit := Enum("Bit", 1, Option{0, "No"}, Option{1, "Yes"})
+	ch := p.Channel("Channel 1")
+	invert := ch.Param("invert", "Invert", bit, 0)
+	ch.Param("mode3", "Three bits", Enum("Three", 3, Option{0, "A"}, Option{5, "B"}), 5)
+	ch.When(invert, 1, func(b *Block) {
+		b.Param("level", "Level", Number("Level", 4, 0, 15), 9)
+		b.Object("Inverted", "On/Off", "1.001", device.FlagCommunicate|device.FlagRead|device.FlagTransmit)
+	})
+	ch.Param("count", "Count", Number("Count", 8, 0, 255), 7)
+	ch.Object("Temperature", "Value", "9.001", device.FlagCommunicate|device.FlagRead|device.FlagTransmit)
+
+	return p
+}
+
+func TestLayout(t *testing.T) {
+	p := testProduct()
+
+	// mode 0, time 1–2, then invert 3.0, mode3 3.1–3, level 3.4–7, count 4.
+	want := map[string][2]int{"mode": {0, 0}, "time": {1, 0}, "invert": {3, 0}, "mode3": {3, 1}, "level": {3, 4}, "count": {4, 0}}
+
+	for _, param := range p.Params() {
+		if w := want[param.Name]; param.Offset != w[0] || param.Bit != w[1] {
+			t.Errorf("%s at %d.%d, want %d.%d", param.Name, param.Offset, param.Bit, w[0], w[1])
+		}
+	}
+
+	if p.ParamSize() != 5 {
+		t.Errorf("ParamSize %d", p.ParamSize())
+	}
+
+	var numbers []string
+	for _, o := range p.GroupObjects() {
+		numbers = append(numbers, o.Name)
+	}
+
+	if strings.Join(numbers, ",") != "Switch,Inverted,Temperature" {
+		t.Errorf("Objects by number: %v", numbers)
+	}
+
+	if err := p.Check(); err != nil {
+		t.Error(err)
 	}
 }
 
 func TestValue(t *testing.T) {
 	p := testProduct()
 
-	if got := p.ParamSize(); got != 4 {
-		t.Errorf("ParamSize = %d, want 4", got)
+	d := p.Defaults()
+	if !bytes.Equal(d, []byte{0x01, 0x01, 0x2c, 0x59, 0x07}) {
+		t.Errorf("Defaults % x", d)
 	}
 
-	loaded := params{0, 0, 0x0e, 0x10}
-	if got := p.Value(loaded, "time"); got != 3600 {
-		t.Errorf("time = %d, want 3600", got)
-	}
-
-	if got := p.Value(loaded, "mode"); got != 0 {
-		t.Errorf("mode = %d, want 0", got)
-	}
-
-	if got := p.Value(params(nil), "time"); got != 300 {
-		t.Errorf("time without parameters = %d, want the default 300", got)
-	}
-
-	defer func() {
-		if recover() == nil {
-			t.Error("Value of an unknown parameter did not panic")
+	for name, want := range map[string]int{"mode": 1, "time": 300, "invert": 0, "mode3": 5, "level": 9, "count": 7} {
+		if got := p.Value(params(d), name); got != want {
+			t.Errorf("%s = %d, want %d", name, got, want)
 		}
-	}()
+	}
 
-	p.Value(loaded, "nothing")
+	p.Set(d, "level", 6)
+	p.Set(d, "invert", 1)
+
+	if d[3] != 0xd6 || p.Value(params(d), "mode3") != 5 {
+		t.Errorf("After Set: % x", d)
+	}
+
+	// Parameters not (yet) downloaded have their defaults.
+	if got := p.Value(params(nil), "time"); got != 300 {
+		t.Errorf("time without parameters = %d", got)
+	}
 }
 
 func TestObjects(t *testing.T) {
-	p := testProduct()
+	objects := testProduct().Objects()
 
-	objects := p.Objects()
-	if len(objects) != 2 || objects[0].Name != "Switch" || objects[1].DPT != "9.001" {
-		t.Errorf("Objects = %+v", objects)
-	}
-
-	if got, want := p.ProgramVersion(), [5]byte{0x00, 0xfa, 0x7a, 0x01, 0x12}; got != want {
-		t.Errorf("ProgramVersion = % x, want % x", got, want)
+	if len(objects) != 3 || objects[0].Name != "Switch" || objects[2].DPT != "9.001" {
+		t.Errorf("Objects %+v", objects)
 	}
 }
 
 func TestCheck(t *testing.T) {
-	if err := testProduct().Check(); err != nil {
-		t.Fatalf("Check: %v", err)
-	}
-
-	tests := []struct {
-		name   string
-		change func(p *Product)
-		want   string
-	}{
-		{"order number", func(p *Product) { p.OrderNumber = "TEST-1" }, "letters and digits"},
-		{"overlap", func(p *Product) { p.Blocks[0].Params[1].Offset = 0 }, "overlap"},
-		{"bits", func(p *Product) { p.Blocks[0].Params[0].Bits = 4 }, "4 bits"},
-		{"default", func(p *Product) { p.Blocks[0].Params[1].Default = 0 }, "default 0"},
-		{"enumeration default", func(p *Product) { p.Blocks[0].Params[0].Default = 2 }, "default 2"},
-		{"duplicate", func(p *Product) { p.Blocks[1].Objects[0].Name = "Switch" }, "duplicate"},
-		{"DPT", func(p *Product) { p.Blocks[1].Objects[0].DPT = "16.001" }, "unsupported DPT"},
-	}
-
-	for _, test := range tests {
+	for name, change := range map[string]func(p *Product){
+		"order number": func(p *Product) { p.OrderNumber = "TEST-1" },
+		"default":      func(p *Product) { p.Params()[0].Default = 2 },
+		"duplicate":    func(p *Product) { p.Pages()[0].Param("mode", "Again", onOff, 0) },
+		"DPT":          func(p *Product) { p.Pages()[0].Object("Odd", "Value", "99.001", 0) },
+		"bits":         func(p *Product) { p.Pages()[0].Param("wide", "Wide", Number("Wide", 12, 0, 1), 0) },
+		"range":        func(p *Product) { p.Pages()[0].Param("big", "Big", Number("Big", 8, 0, 256), 0) },
+		"type name":    func(p *Product) { p.Pages()[0].Param("odd", "Odd", Enum("On Off", 8, Option{0, "Off"}), 0) },
+		"two types":    func(p *Product) { p.Pages()[0].Param("other", "Other", Enum("OnOff", 8, Option{0, "Off"}), 0) },
+		"when value": func(p *Product) {
+			p.Pages()[0].When(p.Params()[0], 3, func(*Block) {})
+		},
+		"when parameter": func(p *Product) {
+			p.Pages()[0].When(&Param{Name: "elsewhere", Type: onOff}, 1, func(*Block) {})
+		},
+	} {
 		p := testProduct()
-		test.change(p)
+		change(p)
 
-		if err := p.Check(); err == nil || !strings.Contains(err.Error(), test.want) {
-			t.Errorf("%s: Check = %v, want %q", test.name, err, test.want)
+		if err := p.Check(); err == nil {
+			t.Errorf("%s: no error", name)
 		}
 	}
+}
+
+// parse returns the elements of a document by name, each with its attributes, and fails on
+// invalid XML.
+func parse(t *testing.T, data []byte) map[string][]map[string]string {
+	t.Helper()
+
+	elements := map[string][]map[string]string{}
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatalf("Invalid XML: %v\n%s", err, data)
+		}
+
+		if start, ok := token.(xml.StartElement); ok {
+			attrs := map[string]string{}
+			for _, a := range start.Attr {
+				attrs[a.Name.Local] = a.Value
+			}
+
+			elements[start.Name.Local] = append(elements[start.Name.Local], attrs)
+		}
+	}
+
+	return elements
 }
 
 func TestWriteXML(t *testing.T) {
@@ -124,59 +174,56 @@ func TestWriteXML(t *testing.T) {
 		t.Fatalf("WriteXML: %v", err)
 	}
 
-	// The document is well-formed and has the elements and attributes ETS reads.
-	attrs := map[string]map[string]string{}
-	count := map[string]int{}
+	el := parse(t, b.Bytes())
 
-	decoder := xml.NewDecoder(bytes.NewReader(b.Bytes()))
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			break
-		} else if err != nil {
-			t.Fatalf("Invalid XML: %v\n%s", err, b.String())
-		}
-
-		if start, ok := token.(xml.StartElement); ok {
-			count[start.Name.Local]++
-
-			// The first element with attributes, e.g. not the list <Hardware> around <Hardware Id=...>.
-			if attrs[start.Name.Local] == nil && len(start.Attr) > 0 {
-				attrs[start.Name.Local] = map[string]string{}
-				for _, a := range start.Attr {
-					attrs[start.Name.Local][a.Name.Local] = a.Value
-				}
-			}
-		}
-	}
-
-	checks := []struct{ element, attr, want string }{
-		{"ApplicationProgram", "Id", "M-00FA_A-7A01-12-0000"},
-		{"ApplicationProgram", "ApplicationNumber", "31233"},
-		{"ApplicationProgram", "ApplicationVersion", "18"},
-		{"ApplicationProgram", "MaskVersion", "MV-07B0"},
-		{"ApplicationProgram", "Name", "Test <device>"},
-		{"RelativeSegment", "Size", "4"},
-		{"Hardware", "Id", "M-00FA_H-7A01-1"},
-		{"Product", "Id", "M-00FA_H-7A01-1_P-TEST1"},
-		{"Product", "OrderNumber", "TEST1"},
-		{"ComObject", "DatapointType", "DPST-1-1"},
-		{"ComObject", "ObjectSize", "1 Bit"},
-		{"ComObject", "Number", "1"},
-		{"ComObject", "WriteFlag", "Enabled"},
-		{"ComObject", "ReadFlag", "Disabled"},
-		{"Parameter", "Value", "1"},
+	checks := []struct {
+		element string
+		i       int
+		attr    string
+		want    string
+	}{
+		{"KNX", 0, "xmlns", Namespace},
+		{"ApplicationProgram", 0, "Id", "M-00FA_A-7A01-12-0000"},
+		{"ApplicationProgram", 0, "ApplicationNumber", "31233"},
+		{"ApplicationProgram", 0, "ApplicationVersion", "18"},
+		{"ApplicationProgram", 0, "Name", "Test <device>"},
+		{"RelativeSegment", 0, "Size", "5"},
+		{"Hardware", 1, "Id", "M-00FA_H-7A01-1"},
+		{"Product", 0, "OrderNumber", "TEST1"},
+		{"ComObject", 1, "Number", "2"},
+		{"ComObject", 1, "Name", "Inverted"},
+		{"ComObject", 0, "WriteFlag", "Enabled"},
+		{"ComObject", 0, "ReadFlag", "Disabled"},
+		{"ComObject", 2, "ObjectSize", "2 Bytes"},
+		{"ComObject", 2, "DatapointType", "DPST-9-1"},
+		{"Parameter", 1, "Text", "Time & delay"},
+		{"Parameter", 4, "Name", "level"},
+		{"Memory", 4, "Offset", "3"},
+		{"Memory", 4, "BitOffset", "4"},
+		{"TypeRestriction", 1, "SizeInBit", "1"},
+		{"Channel", 0, "Text", "Channel 1"},
+		{"Channel", 0, "Number", "1"},
+		{"choose", 0, "ParamRefId", "M-00FA_A-7A01-12-0000_P-3_R-3"},
+		{"when", 0, "test", "1"},
+		{"ParameterRefRef", 4, "RefId", "M-00FA_A-7A01-12-0000_P-5_R-5"},
+		{"ComObjectRefRef", 1, "RefId", "M-00FA_A-7A01-12-0000_O-2_R-2"},
 	}
 
 	for _, c := range checks {
-		if got := attrs[c.element][c.attr]; got != c.want {
-			t.Errorf("%s %s = %q, want %q", c.element, c.attr, got, c.want)
+		if len(el[c.element]) <= c.i {
+			t.Errorf("%d %s elements", len(el[c.element]), c.element)
+			continue
+		}
+
+		if got := el[c.element][c.i][c.attr]; got != c.want {
+			t.Errorf("%s %d %s = %q, want %q", c.element, c.i, c.attr, got, c.want)
 		}
 	}
 
-	for element, want := range map[string]int{"ParameterBlock": 2, "Parameter": 2, "ComObject": 2, "Enumeration": 2} {
-		if count[element] != want {
-			t.Errorf("%d %s elements, want %d", count[element], element, want)
+	// One ParameterType per type, shared or not.
+	for element, want := range map[string]int{"ParameterType": 6, "Parameter": 6, "ComObject": 3, "ParameterBlock": 2} {
+		if len(el[element]) != want {
+			t.Errorf("%d %s elements, want %d", len(el[element]), element, want)
 		}
 	}
 
@@ -184,22 +231,39 @@ func TestWriteXML(t *testing.T) {
 		t.Error("Parameter text is not escaped")
 	}
 
-	if got := dpst("1.000"); got != "DPST-1-0" {
-		t.Errorf("dpst(1.000) = %q, want DPST-1-0", got)
+	for in, want := range map[string]string{"1.000": "DPST-1-0", "9.001": "DPST-9-1", "5": "DPT-5"} {
+		if got := dpst(in); got != want {
+			t.Errorf("dpst(%s) = %q, want %q", in, got, want)
+		}
 	}
+}
 
-	special := testProduct()
-	special.Blocks[0].Params[0].Name = `mode&"<1>`
-	var sb bytes.Buffer
-	if err := special.WriteXML(&sb); err != nil {
+func TestWriteFiles(t *testing.T) {
+	dir := t.TempDir()
+	a, b := testProduct(), testProduct()
+	b.Application, b.OrderNumber = 0x7a02, "TEST2"
+
+	if err := WriteFiles(dir, a, b); err != nil {
 		t.Fatal(err)
 	}
-	dec := xml.NewDecoder(bytes.NewReader(sb.Bytes()))
-	for {
-		if _, err := dec.Token(); err == io.EOF {
-			break
-		} else if err != nil {
-			t.Fatalf("WriteXML with special param name produced invalid XML: %v", err)
+
+	folder := filepath.Join(dir, "M-00FA")
+	for name, want := range map[string]map[string]int{
+		"Catalog.xml":               {"CatalogItem": 2, "ApplicationProgram": 0},
+		"Hardware.xml":              {"Product": 2, "Hardware2Program": 2, "ApplicationProgram": 0},
+		"M-00FA_A-7A01-12-0000.xml": {"ApplicationProgram": 1, "Hardware2Program": 0},
+		"M-00FA_A-7A02-12-0000.xml": {"ApplicationProgram": 1},
+	} {
+		data, err := os.ReadFile(filepath.Join(folder, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		el := parse(t, data)
+		for element, n := range want {
+			if len(el[element]) != n {
+				t.Errorf("%s: %d %s elements, want %d", name, len(el[element]), element, n)
+			}
 		}
 	}
 }

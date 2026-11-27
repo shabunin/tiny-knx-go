@@ -93,10 +93,8 @@ func startSimulated(bus *mock.Bus, number int, spec, dir string, env *vbus.Env) 
 	objects := p.Objects()
 
 	var flags []device.Flags
-	for _, b := range p.Blocks {
-		for _, o := range b.Objects {
-			flags = append(flags, o.Flags)
-		}
+	for _, o := range p.GroupObjects() {
+		flags = append(flags, o.Flags)
 	}
 
 	for i, g := range strings.Fields(groups) {

@@ -16,7 +16,8 @@ without ETS, editing and configuring projects, and the bus tools. A module of it
 | Package | Description |
 | :--- | :--- |
 | `ets/knxproj` | Reads ETS projects (.knxproj): devices, group addresses, parameters; computes what ETS downloads into System B devices (tables, parameter segments, the merged load procedure of knx_master.xml) and BIM M112 devices (absolute segments with tables and parameters, the application's load procedure), with the Dynamic section and unions; edits projects without ETS (Editor: imports product databases, adds devices, sets parameters, group addresses and links, writes unchanged files back byte for byte) |
-| `ets/product` | Describes the ETS product of a device in Go: writes its product database (XML for a .knxprod) and gives the firmware its group objects and parameters |
+| `ets/product` | Describes the ETS product of a device in Go, as kScript does in Python: parameter pages, channels, parameter types, group objects and what depends on which parameter (`When`), with the memory layout and object numbers following from the description; writes the product database (the manufacturer folder of a .knxprod) and gives the firmware its group objects and parameters |
+| `products/bio` | A binary input/output module with four channels, each an input or an output |
 | `load` | Runs load procedures (downloads, with the memory-mapped load state machines of BIM M112 and extended memory services) and compares a device with a download (Verify) |
 
 **Commands** (Linux)
@@ -28,6 +29,7 @@ without ETS, editing and configuring projects, and the bus tools. A module of it
 | `cmd/baosctl` | REPL for the JSON datapoints of knxgw, a port of dobaos.tool, with history, line editing and completion |
 | `cmd/knxprog` | Programs devices from an ETS project without ETS: assigns individual addresses (`-part ia` only that) and downloads applications, parameters and group addresses (full or partial) of System B devices and, experimentally, BIM M112 devices (0701), over any medium of knxgw; `-verify` compares a device with the project without writing |
 | `cmd/knxedit` | Edits ETS projects without ETS: imports a product database (.knxprod) as ETS converts it, adds a device by order number, with its serial number, sets parameters as the Parameters window (dynamic section, Assigns), adds group ranges and group addresses, links group objects; `-describe` prints a device's parameters and objects; `knxproj-sign.ps1` signs the result on Windows with the installed ETS's signing library |
+| `cmd/knxprod` | Writes the product database of the products described in Go; `knxprod-sign.ps1` signs it on Windows with the installed ETS's signing library and packs the .knxprod that ETS imports |
 | `cmd/knxvbus` | Virtual KNX line with devices, served as a KNXnet/IP interface that ETS finds and tunnels to; simulated switch, dimmer, push buttons, thermostat and heating |
 
 **Internal**, shared by the commands
@@ -241,6 +243,40 @@ with the DLLs of the installed ETS:
 OpenKNXproducer-x64.exe knxprod -o knx-demo-tp.knxprod knx-demo-tp.xml
 ```
 
+### Product databases
+
+A product is Go code: loops make the channels, `When` what a parameter puts in use, and the
+parameters are laid out (bit fields packed) and the group objects numbered in the order of the
+description, so that the firmware, which reads its parameters by name, cannot disagree with ETS.
+From `products/bio`:
+
+```go
+for ch := 1; ch <= Channels; ch++ {
+	b := p.Channel(fmt.Sprintf("Channel %d", ch))
+	f := b.Param(Param(ch, "Function"), "Function", function, Disabled)
+
+	b.When(f, Input, func(b *product.Block) {
+		b.Param(Param(ch, "Contact"), "Contact", contact, 0)
+		...
+		b.Object(InputSwitch(ch), "On/Off", "1.001", c|w|t|u)
+	})
+	b.When(f, Output, func(b *product.Block) { ... })
+}
+```
+
+`knxprod` writes the folder of the product database with knx_master.xml from another product
+database of the same schema (project/20, as the databases for ETS 5.7 and 6.0 have it); on
+the ETS computer, `knxprod-sign.ps1` hashes the application programs (their IDs get the
+fingerprint, M-00FA_A-7406-10-0000 becomes M-00FA_A-7406-10-6663), signs the hardware, patches the
+catalog and signs the folder, as the converter of ETS does:
+
+```sh
+go run ./cmd/knxprod -master knxprojects/Quad_Plus_1.6_EIFAItR_ETS5_Cert.knxprod -o tkbio4 bio
+powershell -NoProfile -ExecutionPolicy Bypass -File knxprod-sign.ps1 tkbio4 TKBIO4.knxprod
+```
+
+`-zip` packs the folder unsigned, which `knxedit -import` takes as well.
+
 ### A simulated installation
 
 `-sim` adds devices that ETS programs from their own products: a 2-fold switch actuator with
@@ -250,7 +286,7 @@ all heaters off a room cools down to 5 °C, 2000 W keep it at 30 °C. `-speed` r
 than real time (5 by default).
 
 ```sh
-go run ./cmd/knxvbus -xml products        # TKGSA2.xml, TKGDA1.xml, TKGPB4.xml, TKGRT1.xml, TKGHA1.xml
+go run ./cmd/knxvbus -xml vbus-xml        # TKGSA2.xml, TKGDA1.xml, TKGPB4.xml, TKGRT1.xml, TKGHA1.xml
 go run ./cmd/knxvbus -iface eth0 -sim switch,dimmer,buttons,thermostat,heater -monitor
 ```
 
