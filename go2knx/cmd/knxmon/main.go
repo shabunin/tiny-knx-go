@@ -99,7 +99,7 @@ func main() {
 	if *iface != "" {
 		var err error
 		if ifi, err = net.InterfaceByName(*iface); err != nil {
-			log.Fatal(err)
+			fatal(err)
 		}
 	}
 
@@ -118,7 +118,7 @@ func main() {
 	if *address != "" {
 		var err error
 		if ia, err = cemi.NewIndividualAddrString(*address); err != nil {
-			log.Fatalf("Bad individual address %q: %v", *address, err)
+			fatalf("Bad individual address %q: %v", *address, err)
 		}
 	}
 
@@ -136,11 +136,11 @@ func main() {
 
 		t, err := knxip.DialTunnel(*tunnel, config)
 		if err != nil {
-			log.Fatalf("Connecting to %s: %v", *tunnel, err)
+			fatalf("Connecting to %s: %v", *tunnel, err)
 		}
 
 		if ia != 0 {
-			log.Fatal("-address: the tunnel's address is assigned by the server")
+			fatal("-address: the tunnel's address is assigned by the server")
 		}
 
 		l = t
@@ -152,7 +152,7 @@ func main() {
 
 		r, err := knxip.ListenRouter(ifi, knxip.RouterConfig{Address: ia})
 		if err != nil {
-			log.Fatalf("Joining the routing group: %v", err)
+			fatalf("Joining the routing group: %v", err)
 		}
 
 		l = r
@@ -171,17 +171,17 @@ func main() {
 		case "none":
 			p = serial.ParityNone
 		default:
-			log.Fatalf("-parity: want even or none, not %q", *parity)
+			fatalf("-parity: want even or none, not %q", *parity)
 		}
 
 		file, err := serial.Open(*port, *baud, p)
 		if err != nil {
-			log.Fatal(err)
+			fatal(err)
 		}
 
 		t, err := tpuart.Open(file, config)
 		if err != nil {
-			log.Fatalf("Opening TP-UART on %s: %v", *port, err)
+			fatalf("Opening TP-UART on %s: %v", *port, err)
 		}
 
 		l = t
@@ -194,12 +194,12 @@ func main() {
 
 		dev, err := usb.OpenDevice(name)
 		if err != nil {
-			log.Fatal(err)
+			fatal(err)
 		}
 
 		m, err := usb.Open(dev, ft12.DefaultConfig)
 		if err != nil {
-			log.Fatalf("Opening %v: %v", dev.DeviceInfo, err)
+			fatalf("Opening %v: %v", dev.DeviceInfo, err)
 		}
 
 		l = setupModule(m, dev.DeviceInfo.String(), ia)
@@ -210,7 +210,10 @@ func main() {
 
 	defer l.Close()
 
-	// Closing the link switches an EMI2 module back to normal mode.
+	// Closing the link switches an EMI2 module back to normal mode and frees a tunnel at once, also
+	// when an error or a signal ends the program.
+	openLink = l
+
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 
@@ -225,7 +228,7 @@ func main() {
 	if *write != "" {
 		addr, value, ok := strings.Cut(*write, "=")
 		if !ok {
-			log.Fatal("-write expects GA=HEX")
+			fatal("-write expects GA=HEX")
 		}
 
 		if len(value)%2 == 1 {
@@ -234,7 +237,7 @@ func main() {
 
 		data, err := hex.DecodeString(value)
 		if err != nil || len(data) == 0 {
-			log.Fatalf("Bad value %q: want hex bytes", value)
+			fatalf("Bad value %q: want hex bytes", value)
 		}
 
 		// Values up to 6 bits are packed into the APCI byte; longer ones follow it.
@@ -288,11 +291,11 @@ func main() {
 
 		ia, err := cemi.NewIndividualAddrString(iaText)
 		if err != nil || state != "on" && state != "off" {
-			log.Fatalf("-prog %q: want IA=on or IA=off", *setProg)
+			fatalf("-prog %q: want IA=on or IA=off", *setProg)
 		}
 
 		if err := mgmt.SetProgrammingMode(l, ia, state == "on"); err != nil {
-			log.Fatal(err)
+			fatal(err)
 		}
 
 		log.Printf("%v: programming mode %s", ia, state)
@@ -311,10 +314,30 @@ func main() {
 	os.Exit(1)
 }
 
+// openLink is the link to the bus once it is open.
+var openLink link.Link
+
+// fatalf logs like log.Fatalf and closes the link before the program ends: os.Exit runs no
+// deferred calls.
+func fatalf(format string, args ...any) {
+	log.Printf(format, args...)
+
+	if openLink != nil {
+		openLink.Close()
+	}
+
+	os.Exit(1)
+}
+
+// fatal logs like log.Fatal and closes the link before the program ends.
+func fatal(args ...any) {
+	fatalf("%s", fmt.Sprint(args...))
+}
+
 func openSerial(path string, baud int) *os.File {
 	file, err := serial.Open(path, baud, serial.ParityEven)
 	if err != nil {
-		log.Fatal(err)
+		fatal(err)
 	}
 
 	return file
@@ -324,7 +347,7 @@ func openSerial(path string, baud int) *os.File {
 func openBAOS(path string, baud int, ia cemi.IndividualAddr) *ft12.Link {
 	l, err := ft12.Open(openSerial(path, baud), ft12.DefaultConfig)
 	if err != nil {
-		log.Fatalf("Opening BAOS link on %s: %v", path, err)
+		fatalf("Opening BAOS link on %s: %v", path, err)
 	}
 
 	return setupModule(l, path, ia)
@@ -344,7 +367,7 @@ func setupModule(l *ft12.Link, name string, ia cemi.IndividualAddr) *ft12.Link {
 
 	if ia != 0 {
 		if err := l.SetAddress(ia); err != nil {
-			log.Fatalf("Setting module address: %v", err)
+			fatalf("Setting module address: %v", err)
 		}
 	}
 
@@ -361,38 +384,38 @@ func setupModule(l *ft12.Link, name string, ia cemi.IndividualAddr) *ft12.Link {
 func dumpMemory(l link.Link, spec, key string) {
 	parts := strings.Split(spec, ":")
 	if len(parts) != 3 {
-		log.Fatal("-memory expects IA:ADDRESS:COUNT")
+		fatal("-memory expects IA:ADDRESS:COUNT")
 	}
 
 	ia, err := cemi.NewIndividualAddrString(parts[0])
 	if err != nil {
-		log.Fatalf("Bad individual address %q: %v", parts[0], err)
+		fatalf("Bad individual address %q: %v", parts[0], err)
 	}
 
 	address, err1 := strconv.ParseUint(parts[1], 16, 16)
 	count, err2 := strconv.ParseUint(parts[2], 16, 16)
 
 	if err1 != nil || err2 != nil {
-		log.Fatal("-memory expects hex ADDRESS and COUNT")
+		fatal("-memory expects hex ADDRESS and COUNT")
 	}
 
 	client := transport.NewClient(l, transport.DefaultConfig)
 	defer client.Close()
 
 	if err := client.Connect(ia); err != nil {
-		log.Fatalf("Connecting to %s: %v", ia, err)
+		fatalf("Connecting to %s: %v", ia, err)
 	}
 	defer client.Disconnect()
 
 	if key != "" {
 		k, err := strconv.ParseUint(key, 16, 32)
 		if err != nil {
-			log.Fatalf("Bad key %q", key)
+			fatalf("Bad key %q", key)
 		}
 
 		level, err := client.Authorize(uint32(k))
 		if err != nil {
-			log.Fatalf("Authorizing: %v", err)
+			fatalf("Authorizing: %v", err)
 		}
 
 		log.Printf("Access level %d", level)
@@ -468,7 +491,7 @@ func writeAddressBySerial(l link.Link, arg string) {
 
 	b, err := hex.DecodeString(strings.ReplaceAll(serialHex, " ", ""))
 	if err != nil || len(b) != 6 {
-		log.Fatalf("Bad serial number %q: 6 bytes in hex", serialHex)
+		fatalf("Bad serial number %q: 6 bytes in hex", serialHex)
 	}
 
 	var serial apdu.SerialNumber
@@ -476,7 +499,7 @@ func writeAddressBySerial(l link.Link, arg string) {
 
 	ia, err := cemi.NewIndividualAddrString(iaText)
 	if err != nil {
-		log.Fatalf("Bad individual address %q: %v", iaText, err)
+		fatalf("Bad individual address %q: %v", iaText, err)
 	}
 
 	broadcast := func(a apdu.APDU) {
@@ -486,7 +509,7 @@ func writeAddressBySerial(l link.Link, arg string) {
 			Data:     apdu.Encode(a),
 		}})
 		if err != nil {
-			log.Fatalf("Sending %T: %v", a, err)
+			fatalf("Sending %T: %v", a, err)
 		}
 	}
 
@@ -515,7 +538,7 @@ func writeAddressBySerial(l link.Link, arg string) {
 			}
 
 		case <-timeout:
-			log.Fatalf("No device with serial number %x answered", serial[:])
+			fatalf("No device with serial number %x answered", serial[:])
 		}
 	}
 }
@@ -523,7 +546,7 @@ func writeAddressBySerial(l link.Link, arg string) {
 func send(l link.Link, addr string, command cemi.APCI, data []byte) {
 	ga, err := cemi.NewGroupAddrString(addr)
 	if err != nil {
-		log.Fatalf("Bad group address %q: %v", addr, err)
+		fatalf("Bad group address %q: %v", addr, err)
 	}
 
 	req := &cemi.LDataReq{LData: cemi.LData{
@@ -534,7 +557,7 @@ func send(l link.Link, addr string, command cemi.APCI, data []byte) {
 	}}
 
 	if err := l.Send(req); err != nil {
-		log.Fatalf("Sending to %s: %v", ga, err)
+		fatalf("Sending to %s: %v", ga, err)
 	}
 
 	log.Printf("Sent %s to %s", pretty.APCIName(command), ga)
@@ -544,20 +567,20 @@ func send(l link.Link, addr string, command cemi.APCI, data []byte) {
 func printInfo(l link.Link, addr string) {
 	ia, err := cemi.NewIndividualAddrString(addr)
 	if err != nil {
-		log.Fatalf("Bad individual address %q: %v", addr, err)
+		fatalf("Bad individual address %q: %v", addr, err)
 	}
 
 	client := transport.NewClient(l, transport.DefaultConfig)
 	defer client.Close()
 
 	if err := client.Connect(ia); err != nil {
-		log.Fatalf("Connecting to %s: %v", ia, err)
+		fatalf("Connecting to %s: %v", ia, err)
 	}
 	defer client.Disconnect()
 
 	mask, err := client.DeviceDescriptor()
 	if err != nil {
-		log.Fatalf("Reading device descriptor of %s: %v", ia, err)
+		fatalf("Reading device descriptor of %s: %v", ia, err)
 	}
 
 	fmt.Printf("Device %s\n", ia)
@@ -590,7 +613,7 @@ func printInfo(l link.Link, addr string) {
 func printServers(ifi *net.Interface) {
 	servers, err := knxip.Search(ifi, 3*time.Second)
 	if err != nil {
-		log.Fatalf("Search: %v", err)
+		fatalf("Search: %v", err)
 	}
 
 	for _, s := range servers {
@@ -637,7 +660,7 @@ var familyNames = map[uint8]string{
 func scanLine(l link.Link, line string, parallel int) {
 	var area, lineNo uint8
 	if _, err := fmt.Sscanf(line, "%d.%d", &area, &lineNo); err != nil || area > 15 || lineNo > 15 {
-		log.Fatalf("Bad line %q: want area.line, e.g. 1.1", line)
+		fatalf("Bad line %q: want area.line, e.g. 1.1", line)
 	}
 
 	config := mgmt.DefaultScanConfig
@@ -654,7 +677,7 @@ func scanLine(l link.Link, line string, parallel int) {
 
 	found, err := mgmt.Scan(l, mgmt.LineAddresses(area, lineNo), config)
 	if err != nil {
-		log.Fatalf("Scan: %v", err)
+		fatalf("Scan: %v", err)
 	}
 
 	log.Printf("%d devices on line %s, scanned in %v", len(found), line, time.Since(start).Round(time.Second))
@@ -664,14 +687,14 @@ func scanLine(l link.Link, line string, parallel int) {
 func printProperties(l link.Link, addr string) {
 	ia, err := cemi.NewIndividualAddrString(addr)
 	if err != nil {
-		log.Fatalf("Bad individual address %q: %v", addr, err)
+		fatalf("Bad individual address %q: %v", addr, err)
 	}
 
 	client := transport.NewClient(l, transport.DefaultConfig)
 	defer client.Close()
 
 	if err := client.Connect(ia); err != nil {
-		log.Fatalf("Connecting to %s: %v", ia, err)
+		fatalf("Connecting to %s: %v", ia, err)
 	}
 	defer client.Disconnect()
 
@@ -709,7 +732,7 @@ func printProperties(l link.Link, addr string) {
 	}
 
 	if err != nil {
-		log.Fatalf("Reading properties of %s: %v", ia, err)
+		fatalf("Reading properties of %s: %v", ia, err)
 	}
 }
 
