@@ -269,3 +269,52 @@ func TestTunnelServerCloseWaits(t *testing.T) {
 		t.Fatalf("second Close: %v", err)
 	}
 }
+
+// A server on one address answers only searches on its search socket, which also receives what is
+// sent to the other addresses of the host: a connection there would hold a tunnel, as the client
+// ignores answers from the control socket.
+func TestTunnelServerSearchSocket(t *testing.T) {
+	bus := mock.NewBus()
+
+	control, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	searchSocket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewTunnelServer(control, searchSocket, TunnelServerConfig{
+		Server: knxnet.ServerConfig{
+			Device:  knxnet.DeviceInfo{Medium: 0x02, Address: cemi.NewIndividualAddr3(1, 1, 0), Name: "one address"},
+			Tunnels: serverTunnels,
+		},
+		Attach: func(addr cemi.IndividualAddr) link.Link { return bus.Attach(addr) },
+		Log:    t.Logf,
+	})
+	defer s.Close()
+
+	other := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: searchSocket.LocalAddr().(*net.UDPAddr).Port}
+
+	if tun, err := DialTunnel(other.String(), testConfig); err == nil {
+		tun.Close()
+		t.Fatal("Connected through the search socket")
+	}
+
+	// Both tunnels are still free.
+	dialServer(t, s)
+	dialServer(t, s)
+
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	servers, err := search(conn, other, 200*time.Millisecond)
+	if err != nil || len(servers) != 1 {
+		t.Fatalf("Search found %+v, %v", servers, err)
+	}
+}

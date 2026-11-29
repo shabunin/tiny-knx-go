@@ -219,12 +219,18 @@ func newTunnelServer(control, search *net.UDPConn, listener *net.TCPListener, co
 
 	s.wg.Add(1)
 
-	go s.read(control)
+	go s.read(control, false)
 
 	if search != nil {
+		// The search socket is bound to 0.0.0.0, so it also receives what is sent to the other
+		// addresses of the host. A server on one address answers only searches there: its answers
+		// to anything else would come from the control socket, which the client ignores, and a
+		// connection would hold a tunnel until it timed out.
+		searchOnly := !control.LocalAddr().(*net.UDPAddr).IP.IsUnspecified()
+
 		s.wg.Add(1)
 
-		go s.read(search)
+		go s.read(search, searchOnly)
 	}
 
 	if listener != nil {
@@ -405,7 +411,8 @@ func (s *TunnelServer) closeStreams() {
 	s.streamsMu.Unlock()
 }
 
-func (s *TunnelServer) read(conn *net.UDPConn) {
+// read passes the packets arriving on conn to the server; with searchOnly, only search requests.
+func (s *TunnelServer) read(conn *net.UDPConn, searchOnly bool) {
 	defer s.wg.Done()
 
 	buffer := make([]byte, 1024)
@@ -420,6 +427,10 @@ func (s *TunnelServer) read(conn *net.UDPConn) {
 			continue
 		}
 
+		if searchOnly && !isSearchRequest(buffer[:n]) {
+			continue
+		}
+
 		p := serverPacket{data: append([]byte(nil), buffer[:n]...)}
 		p.from.Protocol = knxnet.ProtocolUDP
 		p.from.Port = uint16(from.Port)
@@ -431,6 +442,16 @@ func (s *TunnelServer) read(conn *net.UDPConn) {
 			return
 		}
 	}
+}
+
+func isSearchRequest(packet []byte) bool {
+	if len(packet) < 6 {
+		return false
+	}
+
+	id := knxnet.ServiceID(binary.BigEndian.Uint16(packet[2:]))
+
+	return id == knxnet.SearchRequestID || id == knxnet.SearchRequestExtID
 }
 
 func (s *TunnelServer) serve() {
