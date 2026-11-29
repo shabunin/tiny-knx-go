@@ -152,3 +152,69 @@ func TestUplinkMonitor(t *testing.T) {
 		t.Errorf("Monitor received a frame from %v", ind.Source)
 	}
 }
+
+func TestForwarder(t *testing.T) {
+	bus := NewBus()
+	a := bus.Attach(cemi.NewIndividualAddr3(1, 1, 1))
+	b := bus.Attach(cemi.NewIndividualAddr3(1, 1, 2))
+
+	present := cemi.NewIndividualAddr3(1, 1, 42)
+
+	var forwarded []*cemi.LDataReq
+
+	up := bus.AttachForwarder(func(req *cemi.LDataReq) error {
+		forwarded = append(forwarded, req)
+
+		if !req.Control2.IsGroupAddr() && cemi.IndividualAddr(req.Destination) != present {
+			return link.ErrNotConfirmed
+		}
+
+		return nil
+	})
+
+	// The other medium decides whether a frame to one of its devices is confirmed.
+	if err := a.Send(frame(uint16(present), false)); err != nil {
+		t.Errorf("Send to a device behind the forwarder: %v", err)
+	}
+
+	if err := a.Send(frame(uint16(cemi.NewIndividualAddr3(1, 1, 99)), false)); !errors.Is(err, link.ErrNotConfirmed) {
+		t.Errorf("Send to a missing device: got %v, expected %v", err, link.ErrNotConfirmed)
+	}
+
+	if len(forwarded) != 2 || forwarded[0].Source != a.Address() {
+		t.Fatalf("Forwarded %+v", forwarded)
+	}
+
+	// Frames between devices of the bus are not forwarded; group frames go everywhere.
+	if err := a.Send(frame(uint16(b.Address()), false)); err != nil {
+		t.Errorf("Send to attached device: %v", err)
+	}
+
+	if err := a.Send(frame(1, true)); err != nil {
+		t.Errorf("Group send: %v", err)
+	}
+
+	if len(forwarded) != 3 || !forwarded[2].Control2.IsGroupAddr() {
+		t.Errorf("Forwarded %+v", forwarded)
+	}
+
+	if len(up.Inbound()) != 0 {
+		t.Error("The forwarder's Inbound received frames")
+	}
+
+	if n := len(b.Inbound()); n != 4 {
+		t.Errorf("b received %d frames, expected 4", n)
+	}
+
+	// Frames from the forwarder reach the bus and are not forwarded back.
+	req := frame(uint16(a.Address()), false)
+	req.Source = present
+
+	if err := up.Send(req); err != nil {
+		t.Fatalf("Send from the forwarder: %v", err)
+	}
+
+	if len(forwarded) != 3 {
+		t.Errorf("A frame from the forwarder was forwarded")
+	}
+}

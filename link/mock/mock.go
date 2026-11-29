@@ -37,6 +37,7 @@ type Link struct {
 	closed  bool
 	dropped int
 	uplink  bool
+	forward func(*cemi.LDataReq) error
 }
 
 var (
@@ -66,6 +67,18 @@ func (bus *Bus) AttachUplink() *Link {
 	return l
 }
 
+// AttachForwarder adds an uplink like AttachUplink, whose frames do not go to its Inbound but to
+// forward, which Send calls in the sender's goroutine after the links of the bus got the frame.
+// Send then returns what forward returned, so that the sender learns whether the other medium
+// confirmed the frame, as through a real interface; with several forwarders, a frame is confirmed if
+// one of them confirmed it. forward may be called from several goroutines at once.
+func (bus *Bus) AttachForwarder(forward func(*cemi.LDataReq) error) *Link {
+	l := bus.AttachUplink()
+	l.forward = forward
+
+	return l
+}
+
 // Address returns the individual address of the link.
 func (l *Link) Address() cemi.IndividualAddr {
 	l.bus.mu.Lock()
@@ -90,10 +103,28 @@ func (l *Link) Send(req *cemi.LDataReq) error {
 	bus := l.bus
 
 	bus.mu.Lock()
-	defer bus.mu.Unlock()
+
+	frame, forwards, err := l.send(req)
+
+	bus.mu.Unlock()
+
+	// The other medium confirms the frame, outside the lock: its answers come back through Send.
+	for _, forward := range forwards {
+		if err = forward(&cemi.LDataReq{LData: frame}); err == nil {
+			return nil
+		}
+	}
+
+	return err
+}
+
+// send delivers the frame to the links of the bus, with the bus locked. It returns the frame as
+// sent and the forwarders that it is for.
+func (l *Link) send(req *cemi.LDataReq) (cemi.LData, []func(*cemi.LDataReq) error, error) {
+	bus := l.bus
 
 	if l.closed {
-		return link.ErrClosed
+		return cemi.LData{}, nil, link.ErrClosed
 	}
 
 	frame := req.LData
@@ -121,25 +152,32 @@ func (l *Link) Send(req *cemi.LDataReq) error {
 	// Frames from the uplink were on the other medium already: everyone sees them, like on a twisted
 	// pair line.
 	if !reachable && !l.uplink {
-		return link.ErrNotConfirmed
+		return frame, nil, link.ErrNotConfirmed
 	}
 
 	if bus.Drop != nil && bus.Drop(l.addr, &frame) {
-		return nil
+		return frame, nil, nil
 	}
 
 	// Every receiver gets its own copy, decoded from the wire format.
 	wire := make([]byte, cemi.Size(&cemi.LDataInd{LData: frame}))
 	cemi.Pack(wire, &cemi.LDataInd{LData: frame})
 
+	var forwards []func(*cemi.LDataReq) error
+
 	for _, other := range bus.links {
 		if other == l || other.closed || (other.uplink && local) {
 			continue
 		}
 
+		if other.forward != nil {
+			forwards = append(forwards, other.forward)
+			continue
+		}
+
 		var msg cemi.Message
 		if _, err := cemi.Unpack(wire, &msg); err != nil {
-			return err
+			return frame, nil, err
 		}
 
 		select {
@@ -150,10 +188,10 @@ func (l *Link) Send(req *cemi.LDataReq) error {
 	}
 
 	if !reachable {
-		return link.ErrNotConfirmed
+		return frame, nil, link.ErrNotConfirmed
 	}
 
-	return nil
+	return frame, forwards, nil
 }
 
 // Dropped returns the number of frames this link missed because its inbound queue was full.

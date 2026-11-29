@@ -293,7 +293,21 @@ func CloseOnSignal(c io.Closer) {
 // frames would loop. The channel closes when the connection to the real line closes: the bridge has
 // stopped then, and nothing reconnects it.
 func Bridge(bus *mock.Bus, realLine Uplink, name string) <-chan struct{} {
-	up := bus.AttachUplink()
+	// Frames for the real line are sent in the goroutine of their sender, which learns whether the
+	// real line confirmed them (an absent device, say, does not), one frame at a time.
+	var sending sync.Mutex
+
+	up := bus.AttachForwarder(func(req *cemi.LDataReq) error {
+		sending.Lock()
+		defer sending.Unlock()
+
+		err := realLine.Send(req)
+		if err != nil && !errors.Is(err, link.ErrClosed) {
+			log.Printf("To %s: %v: %s", name, err, pretty.Frame(&req.LData))
+		}
+
+		return err
+	})
 	closed := make(chan struct{})
 
 	go func() {
@@ -305,14 +319,6 @@ func Bridge(bus *mock.Bus, realLine Uplink, name string) <-chan struct{} {
 
 		up.Close()
 		close(closed)
-	}()
-
-	go func() {
-		for ind := range up.Inbound() {
-			if err := realLine.Send(&cemi.LDataReq{LData: ind.LData}); err != nil && !errors.Is(err, link.ErrClosed) {
-				log.Printf("To %s: %v: %s", name, err, pretty.Frame(&ind.LData))
-			}
-		}
 	}()
 
 	return closed

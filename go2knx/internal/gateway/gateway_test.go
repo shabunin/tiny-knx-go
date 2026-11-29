@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/shabunin/tiny-knx-go/baos"
 	"github.com/shabunin/tiny-knx-go/cemi"
 	"github.com/shabunin/tiny-knx-go/knxnet"
+	"github.com/shabunin/tiny-knx-go/link"
 	"github.com/shabunin/tiny-knx-go/link/knxip"
 	"github.com/shabunin/tiny-knx-go/link/mock"
 )
@@ -256,4 +258,35 @@ func TestBridgeStopsCleanlyOnClose(t *testing.T) {
 	}
 
 	linkB.Close()
+}
+
+// A tunnel learns whether the real line confirmed its frame: an absent device does not acknowledge.
+func TestBridgeConfirmsFromTheRealLine(t *testing.T) {
+	virtual, line := mock.NewBus(), mock.NewBus()
+
+	Bridge(virtual, line.Attach(cemi.NewIndividualAddr3(1, 1, 250)), "line")
+
+	tunnel := virtual.Attach(cemi.NewIndividualAddr3(1, 1, 251))
+	device := line.Attach(cemi.NewIndividualAddr3(1, 1, 5))
+
+	send := func(dest cemi.IndividualAddr) error {
+		return tunnel.Send(&cemi.LDataReq{LData: cemi.LData{
+			Control1:    cemi.Control1Request(cemi.PrioLow),
+			Control2:    cemi.Control2Hops(6),
+			Destination: uint16(dest),
+			Data:        &cemi.ControlData{}, // T_Connect
+		}})
+	}
+
+	if err := send(device.Address()); err != nil {
+		t.Errorf("To a device of the real line: %v", err)
+	}
+
+	if ind := <-device.Inbound(); ind.Source != tunnel.Address() {
+		t.Errorf("The device received %+v", ind.LData)
+	}
+
+	if err := send(cemi.NewIndividualAddr3(1, 1, 6)); !errors.Is(err, link.ErrNotConfirmed) {
+		t.Errorf("To an absent device: got %v, expected %v", err, link.ErrNotConfirmed)
+	}
 }

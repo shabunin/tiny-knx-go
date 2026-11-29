@@ -51,9 +51,10 @@ type AutoModule struct {
 	// Bus is the line that the tunnels reach, which reaches the module in data link layer mode.
 	Bus *mock.Bus
 
-	config AutoConfig
-	up     *mock.Link
-	wake   chan struct{}
+	config  AutoConfig
+	up      *mock.Link
+	wake    chan struct{}
+	sending sync.Mutex // one frame at a time to the module
 
 	mu      sync.Mutex
 	tunnels int
@@ -77,9 +78,8 @@ func NewAutoModule(config AutoConfig) *AutoModule {
 		wake:   make(chan struct{}, 1),
 	}
 
-	a.up = a.Bus.AttachUplink()
+	a.up = a.Bus.AttachForwarder(a.toLine)
 
-	go a.toLine()
 	go a.run()
 
 	return a
@@ -178,27 +178,35 @@ func (a *AutoModule) endSwitch() {
 	}
 }
 
-// toLine passes the frames from the tunnels to the module, which they wait for while it switches
-// to data link layer mode. In ObjectServer mode they are dropped.
-func (a *AutoModule) toLine() {
-	for ind := range a.up.Inbound() {
-		a.mu.Lock()
-		ready := a.ready
-		a.mu.Unlock()
+// toLine passes a frame from a tunnel to the module, which it waits for while the module switches
+// to data link layer mode, and returns the module's confirmation. In ObjectServer mode the frame is
+// dropped and not confirmed.
+func (a *AutoModule) toLine(req *cemi.LDataReq) error {
+	a.mu.Lock()
+	ready := a.ready
+	a.mu.Unlock()
 
-		if ready != nil {
-			select {
-			case <-ready:
-			case <-time.After(switchTimeout):
-			}
-		}
-
-		if line := a.Line(); line != nil {
-			if err := line.Send(&cemi.LDataReq{LData: ind.LData}); err != nil && !errors.Is(err, link.ErrClosed) {
-				a.config.Log("Sending to the module: %v", err)
-			}
+	if ready != nil {
+		select {
+		case <-ready:
+		case <-time.After(switchTimeout):
 		}
 	}
+
+	line := a.Line()
+	if line == nil {
+		return link.ErrNotConfirmed
+	}
+
+	a.sending.Lock()
+	defer a.sending.Unlock()
+
+	err := line.Send(req)
+	if err != nil && !errors.Is(err, link.ErrClosed) && !errors.Is(err, link.ErrNotConfirmed) {
+		a.config.Log("Sending to the module: %v", err)
+	}
+
+	return err
 }
 
 // run switches the module between its modes.
