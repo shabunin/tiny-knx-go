@@ -2,12 +2,14 @@ package mgmt
 
 import (
 	"bytes"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/shabunin/tiny-knx-go/apdu"
 	"github.com/shabunin/tiny-knx-go/cemi"
 	"github.com/shabunin/tiny-knx-go/device"
+	"github.com/shabunin/tiny-knx-go/link"
 	"github.com/shabunin/tiny-knx-go/link/mock"
 	"github.com/shabunin/tiny-knx-go/transport"
 )
@@ -99,6 +101,59 @@ func TestScanWithAcknowledgements(t *testing.T) {
 
 func TestScanWithoutAcknowledgements(t *testing.T) {
 	testScan(t, true)
+}
+
+// slowLink takes a while to report frames that nobody acknowledged, like a TP1 interface that
+// repeats them, and remembers the highest destination it was given.
+type slowLink struct {
+	*mock.Link
+	highest atomic.Uint32
+}
+
+func (l *slowLink) Send(req *cemi.LDataReq) error {
+	for dest := uint32(req.Destination); ; {
+		highest := l.highest.Load()
+		if dest <= highest || l.highest.CompareAndSwap(highest, dest) {
+			break
+		}
+	}
+
+	err := l.Link.Send(req)
+	if err == link.ErrNotConfirmed {
+		time.Sleep(time.Millisecond)
+	}
+
+	return err
+}
+
+// The answers of present devices are taken while absent ones are probed, not only once every
+// address was tried: the devices would have given up their connections by then.
+func TestScanAnswersBetweenAbsentDevices(t *testing.T) {
+	bus := mock.NewBus()
+	present := cemi.NewIndividualAddr3(1, 1, 2)
+	startDevice(t, bus, present, 0x07B0)
+
+	tool := &slowLink{Link: bus.Attach(toolAddr)}
+	defer tool.Close()
+
+	var reportedAt cemi.IndividualAddr
+
+	config := fastScan
+	config.Parallel = 8
+	config.OnFound = func(f Found) { reportedAt = cemi.IndividualAddr(tool.highest.Load()) }
+
+	found, err := Scan(tool, LineAddresses(1, 1), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(found) != 1 || found[0].Address != present || found[0].Mask != 0x07B0 {
+		t.Fatalf("Found %+v", found)
+	}
+
+	if reportedAt > cemi.NewIndividualAddr3(1, 1, 100) {
+		t.Errorf("%s was reported only when the scan reached %s", present, reportedAt)
+	}
 }
 
 func TestReadProperties(t *testing.T) {

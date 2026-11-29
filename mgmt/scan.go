@@ -105,7 +105,33 @@ func (s *scan) run() ([]Found, error) {
 	defer timer.Stop()
 
 	for {
-		s.start(time.Now())
+		now := time.Now()
+		deadline, timed := s.deadline()
+
+		if timed && !now.Before(deadline) {
+			s.tick(now)
+			continue
+		}
+
+		// While a slot is free, start the next probe, but take the frames that arrived meanwhile
+		// first. A probe of an absent device ends within Send (not acknowledged), so a run of
+		// absent addresses would otherwise hold up the answers of the present devices until
+		// their connections time out.
+		if len(s.probes) < s.config.Parallel && len(s.todo) > 0 {
+			select {
+			case ind, open := <-s.link.Inbound():
+				if !open {
+					return s.found, link.ErrClosed
+				}
+
+				s.receive(ind)
+
+			default:
+				s.startNext(now)
+			}
+
+			continue
+		}
 
 		if len(s.probes) == 0 {
 			sortFound(s.found)
@@ -114,7 +140,7 @@ func (s *scan) run() ([]Found, error) {
 
 		var tick <-chan time.Time
 
-		if deadline, ok := s.deadline(); ok {
+		if timed {
 			timer.Reset(time.Until(deadline))
 			tick = timer.C
 		}
@@ -128,16 +154,7 @@ func (s *scan) run() ([]Found, error) {
 			s.receive(ind)
 
 		case now := <-tick:
-			for addr, p := range s.probes {
-				p.conn.Tick(now)
-
-				if !p.deadline.IsZero() && !now.Before(p.deadline) {
-					p.result = &Found{Address: addr, Err: transport.ErrNoResponse}
-					p.conn.Disconnect()
-				}
-
-				s.process(addr, p)
-			}
+			s.tick(now)
 		}
 
 		if !timer.Stop() {
@@ -149,20 +166,33 @@ func (s *scan) run() ([]Found, error) {
 	}
 }
 
-// start begins probing the next addresses, up to the configured number in parallel.
-func (s *scan) start(now time.Time) {
-	for len(s.probes) < s.config.Parallel && len(s.todo) > 0 {
-		addr := s.todo[0]
-		s.todo = s.todo[1:]
+// startNext begins probing the next address, unless it is our own.
+func (s *scan) startNext(now time.Time) {
+	addr := s.todo[0]
+	s.todo = s.todo[1:]
 
-		if self, ok := s.link.(link.Addresser); ok && self.Address() == addr {
-			continue
+	if self, ok := s.link.(link.Addresser); ok && self.Address() == addr {
+		return
+	}
+
+	p := &probe{conn: transport.NewConn(s.config.Transport)}
+	s.probes[addr] = p
+
+	p.conn.Connect(now, addr)
+	s.process(addr, p)
+}
+
+// tick runs the timers of the probes.
+func (s *scan) tick(now time.Time) {
+	for addr, p := range s.probes {
+		p.conn.Tick(now)
+
+		if !p.deadline.IsZero() && !now.Before(p.deadline) {
+			p.result = &Found{Address: addr, Err: transport.ErrNoResponse}
+			p.deadline = time.Time{}
+			p.conn.Disconnect()
 		}
 
-		p := &probe{conn: transport.NewConn(s.config.Transport)}
-		s.probes[addr] = p
-
-		p.conn.Connect(now, addr)
 		s.process(addr, p)
 	}
 }
